@@ -1,0 +1,205 @@
+"""Command-line interface for the music genre sorter."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+from music_genre_sorter.analyzer import AnalysisError, MaestAnalyzer, ModelDownloadError
+from music_genre_sorter.mapper import BUCKETS, DEFAULT_THRESHOLD, OTHER_BUCKET, choose_bucket
+from music_genre_sorter.organizer import apply_move, plan_move
+from music_genre_sorter.scanner import scan_library
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="music-genre-sorter",
+        description=(
+            "Classify local electronic music files by subgenre using Essentia "
+            "MAEST audio analysis and move them into subgenre folders."
+        ),
+    )
+    parser.add_argument("root", type=Path, help="Root folder of the music library to scan")
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+        help=f"Minimum top Discogs score required to leave Other/ (default: {DEFAULT_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned operations without moving files",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Directory for cached Essentia models (default: ~/.cache/essentia/)",
+    )
+    parser.add_argument(
+        "--download-only",
+        action="store_true",
+        help="Download and cache model files, then exit",
+    )
+    parser.add_argument(
+        "--force-download",
+        action="store_true",
+        help="Redownload model files even if they are already cached",
+    )
+    return parser
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
+    if args.threshold < 0 or args.threshold > 1:
+        print("error: --threshold must be between 0 and 1", file=sys.stderr)
+        return 2
+
+    if args.download_only:
+        from music_genre_sorter.analyzer import ensure_models
+
+        try:
+            ensure_models(args.cache_dir, force=args.force_download)
+        except ModelDownloadError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print("Model files are cached and ready.")
+        return 0
+
+    root = args.root.expanduser().resolve()
+    try:
+        tracks = scan_library(root)
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if analyzer is None:
+        try:
+            if args.force_download:
+                from music_genre_sorter.analyzer import ensure_models
+
+                ensure_models(args.cache_dir, force=True)
+            analyzer = MaestAnalyzer(cache=args.cache_dir, download=True)
+        except (AnalysisError, ModelDownloadError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+    analysis_results: list[dict[str, object]] = []
+    low_confidence: list[dict[str, object]] = []
+    bucket_counts: Counter[str] = Counter()
+    failures = 0
+    processed = 0
+
+    print(f"Scanning {root}")
+    print(f"Found {len(tracks)} audio file(s)")
+    if args.dry_run:
+        print("Dry run: planned operations only; no files will be moved.")
+
+    for track in tracks:
+        processed += 1
+        meta = track.metadata
+        label_bits = [
+            f"artist={meta.artist or '-'}",
+            f"title={meta.title or '-'}",
+            f"genre={meta.genre or '-'}",
+        ]
+        print(f"[{processed}/{len(tracks)}] {track.path} ({', '.join(label_bits)})")
+
+        try:
+            ranked = analyzer.analyze(track.path)
+            decision = choose_bucket(ranked, threshold=args.threshold)
+            plan = plan_move(track.path, root, decision.bucket)
+            apply_move(plan, dry_run=args.dry_run)
+        except Exception as exc:
+            failures += 1
+            print(f"  FAILED: {exc}", file=sys.stderr)
+            analysis_results.append(
+                {
+                    "path": str(track.path),
+                    "artist": meta.artist,
+                    "title": meta.title,
+                    "metadata_genre": meta.genre,
+                    "error": str(exc),
+                    "top_labels": [],
+                    "bucket": None,
+                    "action": "failed",
+                }
+            )
+            continue
+
+        top5 = [{"label": label, "score": round(score, 6)} for label, score in ranked[:5]]
+        record = {
+            "path": str(track.path),
+            "artist": meta.artist,
+            "title": meta.title,
+            "metadata_genre": meta.genre,
+            "top_labels": top5,
+            "top_label": decision.top_label,
+            "top_score": None if decision.top_score is None else round(decision.top_score, 6),
+            "bucket": decision.bucket,
+            "mapping_reason": decision.reason,
+            "destination": str(plan.destination),
+            "action": "dry-run" if args.dry_run and plan.action == "move" else plan.action,
+            "move_reason": plan.reason,
+        }
+        analysis_results.append(record)
+        bucket_counts[decision.bucket] += 1
+
+        if decision.low_confidence:
+            low_confidence.append(
+                {
+                    "path": str(track.path),
+                    "top_label": decision.top_label,
+                    "top_score": record["top_score"],
+                    "threshold": args.threshold,
+                    "bucket": OTHER_BUCKET,
+                    "top_labels": top5,
+                }
+            )
+
+        if plan.action == "skip":
+            print(f"  SKIP already in {decision.bucket}/")
+        elif args.dry_run:
+            extra = " (conflict suffix)" if plan.reason == "filename_conflict" else ""
+            print(f"  PLAN {plan.source.name} -> {plan.destination}{extra}")
+        else:
+            extra = " (conflict suffix)" if plan.reason == "filename_conflict" else ""
+            print(f"  MOVE -> {plan.destination}{extra}")
+        print(f"  bucket={decision.bucket} top={decision.top_label} score={decision.top_score}")
+
+    results_path = root / "analysis_results.json"
+    low_path = root / "low_confidence.json"
+    _write_json(results_path, analysis_results)
+    _write_json(low_path, low_confidence)
+
+    print()
+    print("Summary")
+    print(f"  total files processed: {processed}")
+    print(f"  failures: {failures}")
+    print("  count per bucket:")
+    for bucket in BUCKETS:
+        count = bucket_counts.get(bucket, 0)
+        if count:
+            print(f"    {bucket}: {count}")
+    if not any(bucket_counts.values()):
+        print("    (none)")
+    print(f"  wrote {results_path}")
+    print(f"  wrote {low_path}")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "music-genre-sorter"
+version = "1.0.0"
+description = "Classify local electronic music files by subgenre using Essentia MAEST audio analysis."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "essentia-tensorflow",
+    "mutagen",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+music-genre-sorter = "music_genre_sorter.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["music_genre_sorter*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

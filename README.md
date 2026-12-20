@@ -1,2 +1,124 @@
-# music-genre-sorter
-sorting nusic files by genre 
+# Music Genre Sorter
+
+Command-line tool that classifies local electronic music files by subgenre from the audio itself, then moves each file into a matching folder. Classification uses Essentia's MAEST Discogs models. Artist, title, and genre tags are read with mutagen only for logging; they are never used to choose a bucket.
+
+## What it does
+
+1. Recursively scans a library for `.mp3`, `.flac`, `.wav`, `.aiff`, and `.aif`.
+2. Loads each file as mono 16 kHz audio with Essentia.
+3. Extracts MAEST embeddings with `discogs-maest-30s-pw-519l` and scores 519 Discogs style labels with `genre_discogs519-discogs-maest-30s-pw-519l-1.pb`.
+4. Maps the highest-scoring label to a subgenre bucket. If that score is below `--threshold` (default `0.3`) or the label cannot be mapped, the file goes to `Other/`.
+5. Moves the file to `<root>/<subgenre_bucket>/`. Files already in the correct folder are skipped. Existing files are never overwritten or deleted; a numeric suffix is appended on a name clash.
+6. Writes `analysis_results.json` (top 5 Discogs labels and scores per file) and `low_confidence.json` (files whose top score is below the threshold), then prints a summary.
+
+Target buckets: House, Deep House, Tech House, Progressive House, Electro House, Acid House, Garage House, Euro House, Tribal House, Minimal House, Techno, Acid Techno, Dub Techno, Minimal Techno, Hard Techno, Deep Techno, Industrial Techno, Electro, Electroclash, Breakbeat, Breaks, Big Beat, Progressive Breaks, Broken Beat, Drum & Bass, Jungle, Dubstep, UK Garage, Speed Garage, Bassline, Trance, Progressive Trance, Tech Trance, Psy-Trance, Goa Trance, Hard Trance, Ambient, Dark Ambient, Drone, Downtempo, Trip-Hop, IDM, Experimental, Glitch, Hardcore, Gabber, Hardstyle, Happy Hardcore, Speedcore, Synthwave, Vaporwave, Chiptune, Disco, Nu-Disco, EBM, Industrial, New Beat, New Wave, Eurodance, Eurobeat, Freestyle, and Other.
+
+The Discogs 519 taxonomy does not include dedicated `Acid Techno`, `Industrial Techno`, or `Minimal House` labels. Those folders still exist. Nearby styles are mapped to the closest available bucket; see `sample_mapping.md`.
+
+## Requirements
+
+- Python 3.10 or newer
+- `essentia-tensorflow` (Essentia with TensorFlow support)
+- `mutagen`
+- `numpy`
+- FFmpeg libraries so Essentia can decode mp3/flac (a system `ffmpeg` install is enough on most Linux machines)
+
+On this project's verification machine (Linux x86_64, Python 3.12), an unpinned `pip install essentia-tensorflow` selected `2.1b6.dev1389`, because the newer PyPI release `2.1b6.dev1438` currently publishes only CPython 3.14 wheels. Version `2.1b6.dev1389` imported successfully and exposed `TensorflowPredictMAEST`. If a later unpinned install fails on Python 3.10–3.13, pin that working build:
+
+```bash
+pip install 'essentia-tensorflow==2.1b6.dev1389'
+```
+
+CPU inference is supported. The CUDA messages printed by TensorFlow can be ignored when no GPU is present.
+
+## Installation
+
+```bash
+cd /path/to/music-genre-sorter
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -U pip
+pip install -r requirements.txt
+pip install -e .
+```
+
+For tests:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The mapper, scanner, organizer, and CLI dry-run tests do not load the MAEST model.
+
+## Model download
+
+On first analysis run, the tool downloads these official Essentia files and caches them in `~/.cache/essentia/`:
+
+| File | Official URL | Size |
+| --- | --- | --- |
+| `discogs-maest-30s-pw-519l-2.pb` | https://essentia.upf.edu/models/feature-extractors/maest/discogs-maest-30s-pw-519l-2.pb | 347,996,675 bytes |
+| `discogs-maest-30s-pw-519l-2.json` | https://essentia.upf.edu/models/feature-extractors/maest/discogs-maest-30s-pw-519l-2.json | 23,232 bytes |
+| `genre_discogs519-discogs-maest-30s-pw-519l-1.pb` | https://essentia.upf.edu/models/classification-heads/genre_discogs519/genre_discogs519-discogs-maest-30s-pw-519l-1.pb | 1,616,096 bytes |
+| `genre_discogs519-discogs-maest-30s-pw-519l-1.json` | https://essentia.upf.edu/models/classification-heads/genre_discogs519/genre_discogs519-discogs-maest-30s-pw-519l-1.json | 19,463 bytes |
+
+Downloads retry with backoff and print progress. Cached files are reused when the size matches.
+
+The official Essentia classifier example uses the v2 embedding graph `discogs-maest-30s-pw-519l-2.pb` with output `PartitionedCall/Identity_12`, then the classification head `genre_discogs519-discogs-maest-30s-pw-519l-1.pb`. This tool follows that pipeline. Patch scores are averaged to a track-level ranking. `lastPatchMode=repeat` is set so tracks shorter than one 30-second patch still produce scores.
+
+Pre-download only:
+
+```bash
+music-genre-sorter /path/to/music --download-only
+```
+
+## Usage
+
+```bash
+music-genre-sorter /path/to/music
+```
+
+Preview moves without touching files:
+
+```bash
+music-genre-sorter /path/to/music --dry-run
+```
+
+Raise the confidence cutoff:
+
+```bash
+music-genre-sorter /path/to/music --threshold 0.45
+```
+
+Equivalent module invocation:
+
+```bash
+python -m music_genre_sorter /path/to/music --dry-run
+```
+
+After a real run, files live in folders such as `/path/to/music/Deep House/` and `/path/to/music/Other/`. Re-running the tool re-analyzes files already inside bucket folders and skips a move when the predicted bucket matches the current folder.
+
+## CLI options
+
+| Option | Description |
+| --- | --- |
+| `root` | Library folder to scan recursively |
+| `--threshold FLOAT` | Minimum top Discogs score required to leave `Other/`. Default: `0.3` |
+| `--dry-run` | Print planned operations and write JSON reports; do not move files |
+| `--cache-dir PATH` | Model cache directory. Default: `~/.cache/essentia/` |
+| `--download-only` | Download and cache the model files, then exit |
+| `--force-download` | Redownload model files even if they are already cached |
+| `-h`, `--help` | Show help |
+
+## Output files
+
+Written into the library root:
+
+- `analysis_results.json` — per file: path, mutagen artist/title/genre, top 5 Discogs labels and scores, chosen bucket, destination, and action
+- `low_confidence.json` — files whose highest score is below `--threshold`
+
+Stdout ends with total files processed, count per bucket, and failure count.
+
+## Mapping
+
+`sample_mapping.md` lists every `Electronic---` Discogs style and the bucket it maps to, plus a few cross-genre aliases (`Funk / Soul---Disco`, `Hip Hop---Electro`, `Hip Hop---Trip Hop`). Any other non-electronic top label maps to `Other`.
