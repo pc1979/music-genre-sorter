@@ -19,6 +19,7 @@ dev = ["pytest"]
 
 [project.scripts]
 music-genre-sorter = "music_genre_sorter.cli:main"
+music-genre-sorter-gui = "music_genre_sorter.gui:main"
 
 [tool.setuptools.packages.find]
 include = ["music_genre_sorter*"]

@@ -1,0 +1,94 @@
+from pathlib import Path
+
+import pytest
+
+from music_genre_sorter.gui import (
+    default_browse_dir,
+    is_runtime_noise,
+    normalize_library_path,
+    parse_threshold,
+    planned_moves_from_log,
+    run_sorter,
+    summary_from_log,
+)
+from music_genre_sorter.mapper import DEFAULT_THRESHOLD
+
+
+class FakeAnalyzer:
+    def __init__(self, scores: dict[str, list[tuple[str, float]]]) -> None:
+        self.scores = scores
+
+    def analyze(self, path: Path) -> list[tuple[str, float]]:
+        return self.scores[path.name]
+
+
+def test_default_threshold_matches_cli() -> None:
+    assert DEFAULT_THRESHOLD == 0.3
+    assert parse_threshold("0.3") == 0.3
+
+
+def test_parse_threshold_rejects_out_of_range() -> None:
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        parse_threshold("1.5")
+
+
+def test_normalize_mnt_and_windows_paths() -> None:
+    assert normalize_library_path(" /mnt/c/Users/Paulo/Music ") == Path("/mnt/c/Users/Paulo/Music")
+    assert normalize_library_path(r"C:\Users\Paulo\Music") == Path("/mnt/c/Users/Paulo/Music")
+    assert normalize_library_path("D:/Tunes") == Path("/mnt/d/Tunes")
+
+
+def test_default_browse_dir_is_an_existing_folder() -> None:
+    browse = Path(default_browse_dir())
+    assert browse.is_dir()
+    if Path("/mnt/c").is_dir():
+        assert browse == Path("/mnt/c")
+
+
+def test_runtime_noise_hides_tensorflow_messages() -> None:
+    assert is_runtime_noise("[   INFO   ] TensorflowPredict: Successfully loaded graph file")
+    assert is_runtime_noise("2026-12-25 09:36:17.752932: W tensorflow/stream_executor/platform")
+    assert not is_runtime_noise("  PLAN alpha.wav -> /music/Techno/alpha.wav")
+    assert not is_runtime_noise("Summary")
+
+
+def test_preview_path_leaves_audio_files_in_place(tmp_path: Path, capsys) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    techno = inbox / "alpha.mp3"
+    house = inbox / "beta.flac"
+    techno.write_bytes(b"techno")
+    house.write_bytes(b"house")
+
+    analyzer = FakeAnalyzer(
+        {
+            "alpha.mp3": [("Electronic---Techno", 0.91), ("Electronic---House", 0.22)],
+            "beta.flac": [("Electronic---Deep House", 0.77), ("Electronic---House", 0.31)],
+        }
+    )
+    exit_code = run_sorter(tmp_path, 0.3, dry_run=True, analyzer=analyzer)
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert techno.exists()
+    assert house.exists()
+    assert not (tmp_path / "Techno" / "alpha.mp3").exists()
+    assert not (tmp_path / "Deep House" / "beta.flac").exists()
+    assert "Dry run: planned operations only" in captured.out
+    plans = planned_moves_from_log(captured.out)
+    assert any("PLAN alpha.mp3 ->" in line for line in plans)
+    assert any("PLAN beta.flac ->" in line for line in plans)
+    assert "total files processed: 2" in summary_from_log(captured.out)
+
+
+def test_sort_path_moves_files_after_preview(tmp_path: Path) -> None:
+    track = tmp_path / "alpha.mp3"
+    track.write_bytes(b"techno")
+    analyzer = FakeAnalyzer({"alpha.mp3": [("Electronic---Techno", 0.91)]})
+
+    assert run_sorter(tmp_path, 0.3, dry_run=True, analyzer=analyzer) == 0
+    assert track.exists()
+
+    assert run_sorter(tmp_path, 0.3, dry_run=False, analyzer=analyzer) == 0
+    assert not track.exists()
+    assert (tmp_path / "Techno" / "alpha.mp3").exists()
