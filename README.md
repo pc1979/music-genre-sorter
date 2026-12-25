@@ -22,6 +22,7 @@ The Discogs 519 taxonomy does not include dedicated `Acid Techno`, `Industrial T
 - `mutagen`
 - `numpy`
 - FFmpeg libraries so Essentia can decode mp3/flac (a system `ffmpeg` install is enough on most Linux machines)
+- For the desktop window: Tkinter (`python3-tk` on Ubuntu)
 
 On this project's verification machine (Linux x86_64, Python 3.12), an unpinned `pip install essentia-tensorflow` selected `2.1b6.dev1389`, because the newer PyPI release `2.1b6.dev1438` currently publishes only CPython 3.14 wheels. Version `2.1b6.dev1389` imported successfully and exposed `TensorflowPredictMAEST`. If a later unpinned install fails on Python 3.10–3.13, pin that working build:
 
@@ -95,6 +96,40 @@ Equivalent module invocation:
 ```bash
 python -m music_genre_sorter /path/to/music --dry-run
 ```
+
+## Desktop window (Ubuntu / WSL)
+
+Paulo runs this tool from Ubuntu under WSL because `essentia-tensorflow` has no Windows wheels. The same Ubuntu environment can open a Tkinter window.
+
+Install Tkinter if the window fails to start (`No module named 'tkinter'`):
+
+```bash
+sudo apt update
+sudo apt install python3-tk
+```
+
+From the project virtualenv:
+
+```bash
+cd /path/to/music-genre-sorter
+source .venv/bin/activate
+music-genre-sorter-gui
+```
+
+Equivalent module invocation:
+
+```bash
+python -m music_genre_sorter.gui
+```
+
+In the window:
+
+1. Click **Browse…** and pick the music folder, or type the path. Windows folders are available in WSL as `/mnt/c/...` (for example `/mnt/c/Users/Paulo/Music`). A pasted `C:\Users\...` path is rewritten to that mount.
+2. Leave **Threshold** at `0.3` unless you want a stricter cutoff.
+3. Click **Preview** to run the existing dry-run path. Planned moves appear in the log; files stay where they are.
+4. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter.
+
+The window shows progress while each file is classified, then the summary. Classification, thresholds, and move rules are unchanged.
 
 After a real run, files live in folders such as `/path/to/music/Deep House/` and `/path/to/music/Other/`. Re-running the tool re-analyzes files already inside bucket folders and skips a move when the predicted bucket matches the current folder.
 
