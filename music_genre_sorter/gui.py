@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 
 from music_genre_sorter.cli import build_parser, run
+from music_genre_sorter.destination import destination_status_text, load_destination
 from music_genre_sorter.mapper import DEFAULT_THRESHOLD
 
 WINDOWS_DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
@@ -142,10 +143,12 @@ class SorterWindow:
 
         self.folder_var = tk.StringVar()
         self.threshold_var = tk.StringVar(value=str(DEFAULT_THRESHOLD))
+        self.destination_var = tk.StringVar(value=destination_status_text())
         self.status_var = tk.StringVar(value="Choose a music folder, then preview the planned moves.")
         self.progress_var = tk.DoubleVar(value=0)
 
         self._build()
+        self.folder_var.trace_add("write", lambda *_: self._refresh_destination())
         self.root.after(100, self._drain_messages)
 
     def _build(self) -> None:
@@ -160,39 +163,44 @@ class SorterWindow:
         self.folder_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(folder_row, text="Browse…", command=self.choose_folder).pack(side=tk.LEFT, padx=(8, 0))
 
-        ttk.Label(frame, text="Threshold").grid(row=2, column=0, sticky="w")
+        ttk.Label(frame, text="Destination").grid(row=2, column=0, sticky="w")
+        ttk.Label(frame, textvariable=self.destination_var, wraplength=860).grid(
+            row=3, column=0, columnspan=3, sticky="w", **pad
+        )
+
+        ttk.Label(frame, text="Threshold").grid(row=4, column=0, sticky="w")
         threshold_row = ttk.Frame(frame)
-        threshold_row.grid(row=3, column=0, sticky="w", **pad)
+        threshold_row.grid(row=5, column=0, sticky="w", **pad)
         self.threshold_entry = ttk.Entry(threshold_row, textvariable=self.threshold_var, width=8)
         self.threshold_entry.pack(side=tk.LEFT)
         ttk.Label(threshold_row, text="Default 0.3. Lower scores go to Other/.").pack(side=tk.LEFT, padx=(8, 0))
 
         button_row = ttk.Frame(frame)
-        button_row.grid(row=4, column=0, sticky="w", **pad)
+        button_row.grid(row=6, column=0, sticky="w", **pad)
         self.preview_button = ttk.Button(button_row, text="Preview", command=self.preview)
         self.preview_button.pack(side=tk.LEFT)
         self.sort_button = ttk.Button(button_row, text="Sort", command=self.sort)
         self.sort_button.pack(side=tk.LEFT, padx=(8, 0))
 
         self.progress = ttk.Progressbar(frame, variable=self.progress_var, maximum=100)
-        self.progress.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 2))
-        ttk.Label(frame, textvariable=self.status_var).grid(row=6, column=0, columnspan=3, sticky="w", padx=10)
+        self.progress.grid(row=7, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 2))
+        ttk.Label(frame, textvariable=self.status_var).grid(row=8, column=0, columnspan=3, sticky="w", padx=10)
 
-        ttk.Label(frame, text="Planned moves and progress").grid(row=7, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(frame, text="Planned moves and progress").grid(row=9, column=0, sticky="w", pady=(10, 0))
         log_frame = ttk.Frame(frame)
-        log_frame.grid(row=8, column=0, columnspan=3, sticky="nsew", padx=10, pady=6)
+        log_frame.grid(row=10, column=0, columnspan=3, sticky="nsew", padx=10, pady=6)
         self.log = tk.Text(log_frame, height=16, wrap=tk.WORD, state=tk.DISABLED)
         scroll = ttk.Scrollbar(log_frame, command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        ttk.Label(frame, text="Summary").grid(row=9, column=0, sticky="w")
+        ttk.Label(frame, text="Summary").grid(row=11, column=0, sticky="w")
         self.summary = tk.Text(frame, height=8, wrap=tk.WORD, state=tk.DISABLED)
-        self.summary.grid(row=10, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 8))
+        self.summary.grid(row=12, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 8))
 
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(8, weight=1)
+        frame.rowconfigure(10, weight=1)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
@@ -205,6 +213,7 @@ class SorterWindow:
         )
         if chosen:
             self.folder_var.set(chosen)
+            self._refresh_destination()
 
     def preview(self) -> None:
         self._start_run(dry_run=True)
@@ -214,10 +223,11 @@ class SorterWindow:
         if parsed is None:
             return
         root, threshold = parsed
+        destination = load_destination() or root
         confirmed = messagebox.askyesno(
             "Sort music",
             (
-                f"Move files in {root} into subgenre folders?\n\n"
+                f"Move files in {root} into subgenre folders under {destination}?\n\n"
                 f"Threshold: {threshold}\n"
                 "Preview does not move files. Sort will move them.\n"
                 "Existing files are never overwritten."
@@ -241,6 +251,7 @@ class SorterWindow:
             messagebox.showerror("Threshold", str(exc))
             return None
         self.folder_var.set(str(root))
+        self._refresh_destination(root)
         return root, threshold
 
     def _start_run(
@@ -326,6 +337,17 @@ class SorterWindow:
             self.status_var.set("Finished with errors. See the log.")
         self._busy = False
         self._set_controls_enabled(True)
+        self._refresh_destination()
+
+    def _refresh_destination(self, scan_root: Path | None = None) -> None:
+        if scan_root is None:
+            raw = self.folder_var.get().strip()
+            if raw:
+                try:
+                    scan_root = normalize_library_path(raw)
+                except Exception:
+                    scan_root = None
+        self.destination_var.set(destination_status_text(scan_root))
 
     def _append_log(self, line: str) -> None:
         self._log_lines.append(line)

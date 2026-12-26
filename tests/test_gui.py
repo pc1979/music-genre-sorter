@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from music_genre_sorter.destination import destination_status_text
 from music_genre_sorter.gui import (
     default_browse_dir,
     is_runtime_noise,
@@ -92,3 +93,32 @@ def test_sort_path_moves_files_after_preview(tmp_path: Path) -> None:
     assert run_sorter(tmp_path, 0.3, dry_run=False, analyzer=analyzer) == 0
     assert not track.exists()
     assert (tmp_path / "Techno" / "alpha.mp3").exists()
+
+
+def test_window_status_names_shared_destination(tmp_path: Path) -> None:
+    first = tmp_path / "library-a"
+    later = tmp_path / "library-b"
+    first.mkdir()
+    later.mkdir()
+    (first / "alpha.mp3").write_bytes(b"techno-a")
+    later_track = later / "beta.mp3"
+    later_track.write_bytes(b"house-b")
+    analyzer = FakeAnalyzer(
+        {
+            "alpha.mp3": [("Electronic---Techno", 0.91)],
+            "beta.mp3": [("Electronic---Deep House", 0.77)],
+        }
+    )
+
+    assert destination_status_text() == (
+        "Destination: not set yet. The first successful sort remembers the chosen folder."
+    )
+    assert run_sorter(first, 0.3, dry_run=False, analyzer=analyzer) == 0
+    assert destination_status_text(later) == f"Destination: {first.resolve()}"
+
+    assert run_sorter(later, 0.3, dry_run=True, analyzer=analyzer) == 0
+    assert later_track.exists()
+    assert run_sorter(later, 0.3, dry_run=False, analyzer=analyzer) == 0
+    assert not later_track.exists()
+    assert (first / "Deep House" / "beta.mp3").exists()
+    assert not (later / "Deep House").exists()
