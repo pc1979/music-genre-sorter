@@ -181,6 +181,13 @@ class MaestAnalyzer:
             self.labels = load_labels(self.cache)
             self._load_models()
 
+    def load(self) -> None:
+        """Load cached model files and labels into this analyzer instance."""
+        if not (self.cache / EMBEDDING_MODEL_NAME).exists() or not (self.cache / CLASSIFIER_MODEL_NAME).exists():
+            ensure_models(self.cache)
+        self.labels = load_labels(self.cache)
+        self._load_models()
+
     def _load_models(self) -> None:
         try:
             from essentia.standard import TensorflowPredict, TensorflowPredictMAEST

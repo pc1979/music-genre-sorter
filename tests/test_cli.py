@@ -1,6 +1,9 @@
+import threading
+import time
 from pathlib import Path
 
 from music_genre_sorter.cli import build_parser, run
+from music_genre_sorter.parallel import DEFAULT_WORKERS, MAX_WORKERS
 
 
 class FakeAnalyzer:
@@ -299,3 +302,110 @@ def test_next_run_does_not_rescan_style_folders(tmp_path: Path, capsys) -> None:
     assert stay.exists()
     assert "Found 0 audio file(s)" in captured.out
     assert "alpha.mp3" not in captured.out
+
+
+def test_default_workers_is_two() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["/music"])
+    assert args.workers == DEFAULT_WORKERS == 2
+    assert MAX_WORKERS == 4
+
+
+def test_workers_above_maximum_are_rejected(tmp_path: Path, capsys) -> None:
+    parser = build_parser()
+    args = parser.parse_args([str(tmp_path), "--workers", "5"])
+    assert run(args, analyzer=FakeAnalyzer({})) == 2
+    captured = capsys.readouterr()
+    assert "workers must be between 1 and 4" in captured.err
+
+
+class ConcurrentAnalyzer(FakeAnalyzer):
+    def __init__(self, scores: dict[str, list[tuple[str, float]]]) -> None:
+        super().__init__(scores)
+        self.active = 0
+        self.max_active = 0
+        self._lock = threading.Lock()
+        self._barrier = threading.Barrier(2)
+
+    def analyze(self, path: Path) -> list[tuple[str, float]]:
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        self._barrier.wait(timeout=5)
+        time.sleep(0.02)
+        with self._lock:
+            self.active -= 1
+        return super().analyze(path)
+
+
+def test_default_sort_analyzes_two_tracks_at_a_time(tmp_path: Path, capsys) -> None:
+    first = tmp_path / "first.wav"
+    second = tmp_path / "second.wav"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    parser = build_parser()
+    analyzer = ConcurrentAnalyzer(
+        {
+            "first.wav": [("Electronic---Techno", 0.91)],
+            "second.wav": [("Electronic---House", 0.88)],
+        }
+    )
+
+    assert run(parser.parse_args([str(tmp_path)]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.max_active == 2
+    assert "Workers: 2 (analyzing up to 2 tracks at a time)" in captured.out
+    assert "Analyzing 2 tracks at a time" in captured.out
+    assert "peak concurrent tracks: 2" in captured.out
+    assert (tmp_path / "Techno" / "first.wav").exists()
+    assert (tmp_path / "House" / "second.wav").exists()
+
+
+def test_preview_uses_workers_setting(tmp_path: Path, capsys) -> None:
+    first = tmp_path / "first.wav"
+    second = tmp_path / "second.wav"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    parser = build_parser()
+    analyzer = ConcurrentAnalyzer(
+        {
+            "first.wav": [("Electronic---Techno", 0.91)],
+            "second.wav": [("Electronic---House", 0.88)],
+        }
+    )
+
+    assert run(parser.parse_args([str(tmp_path), "--dry-run", "--workers", "2"]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+    assert first.exists()
+    assert second.exists()
+    assert analyzer.max_active == 2
+    assert "Analyzing 2 tracks at a time" in captured.out
+    assert "PLAN first.wav ->" in captured.out
+    assert "PLAN second.wav ->" in captured.out
+
+
+def test_one_track_failure_does_not_stop_other_workers(tmp_path: Path, capsys) -> None:
+    good = tmp_path / "alpha.mp3"
+    bad = tmp_path / "broken.mp3"
+    other = tmp_path / "beta.mp3"
+    good.write_bytes(b"techno")
+    bad.write_bytes(b"broken")
+    other.write_bytes(b"house")
+    parser = build_parser()
+    analyzer = FailingAnalyzer(
+        {
+            "alpha.mp3": [("Electronic---Techno", 0.91)],
+            "broken.mp3": [("Electronic---House", 0.80)],
+            "beta.mp3": [("Electronic---Deep House", 0.84)],
+        }
+    )
+
+    assert run(parser.parse_args([str(tmp_path), "--workers", "2"]), analyzer=analyzer) == 1
+    captured = capsys.readouterr()
+    assert (tmp_path / "Techno" / "alpha.mp3").exists()
+    assert (tmp_path / "Deep House" / "beta.mp3").exists()
+    assert bad.exists()
+    assert "FAILED: could not decode" in captured.err
+    assert "failures: 1" in captured.out
+    assert "total files processed: 3" in captured.out

@@ -8,11 +8,13 @@ from music_genre_sorter.gui import (
     is_runtime_noise,
     normalize_library_path,
     parse_threshold,
+    parse_workers,
     planned_moves_from_log,
     run_sorter,
     summary_from_log,
 )
 from music_genre_sorter.mapper import DEFAULT_THRESHOLD
+from music_genre_sorter.parallel import DEFAULT_WORKERS
 
 
 class FakeAnalyzer:
@@ -31,6 +33,18 @@ def test_default_threshold_matches_cli() -> None:
 def test_parse_threshold_rejects_out_of_range() -> None:
     with pytest.raises(ValueError, match="between 0 and 1"):
         parse_threshold("1.5")
+
+
+def test_default_workers_matches_cli() -> None:
+    assert DEFAULT_WORKERS == 2
+    assert parse_workers("2") == 2
+
+
+def test_parse_workers_rejects_out_of_range() -> None:
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        parse_workers("5")
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        parse_workers("0")
 
 
 def test_normalize_mnt_and_windows_paths() -> None:
@@ -67,7 +81,7 @@ def test_preview_path_leaves_audio_files_in_place(tmp_path: Path, capsys) -> Non
             "beta.flac": [("Electronic---Deep House", 0.77), ("Electronic---House", 0.31)],
         }
     )
-    exit_code = run_sorter(tmp_path, 0.3, dry_run=True, analyzer=analyzer)
+    exit_code = run_sorter(tmp_path, 0.3, dry_run=True, analyzer=analyzer, workers=2)
     captured = capsys.readouterr()
 
     assert exit_code == 0
@@ -76,10 +90,12 @@ def test_preview_path_leaves_audio_files_in_place(tmp_path: Path, capsys) -> Non
     assert not (tmp_path / "Techno" / "alpha.mp3").exists()
     assert not (tmp_path / "Deep House" / "beta.flac").exists()
     assert "Dry run: planned operations only" in captured.out
+    assert "Workers: 2 (analyzing up to 2 tracks at a time)" in captured.out
     plans = planned_moves_from_log(captured.out)
     assert any("PLAN alpha.mp3 ->" in line for line in plans)
     assert any("PLAN beta.flac ->" in line for line in plans)
     assert "total files processed: 2" in summary_from_log(captured.out)
+    assert "workers: 2" in summary_from_log(captured.out)
 
 
 def test_sort_path_moves_files_after_preview(tmp_path: Path) -> None:
@@ -87,10 +103,10 @@ def test_sort_path_moves_files_after_preview(tmp_path: Path) -> None:
     track.write_bytes(b"techno")
     analyzer = FakeAnalyzer({"alpha.mp3": [("Electronic---Techno", 0.91)]})
 
-    assert run_sorter(tmp_path, 0.3, dry_run=True, analyzer=analyzer) == 0
+    assert run_sorter(tmp_path, 0.3, dry_run=True, analyzer=analyzer, workers=2) == 0
     assert track.exists()
 
-    assert run_sorter(tmp_path, 0.3, dry_run=False, analyzer=analyzer) == 0
+    assert run_sorter(tmp_path, 0.3, dry_run=False, analyzer=analyzer, workers=2) == 0
     assert not track.exists()
     assert (tmp_path / "Techno" / "alpha.mp3").exists()
 
