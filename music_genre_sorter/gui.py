@@ -14,9 +14,10 @@ import tkinter as tk
 from music_genre_sorter.cli import build_parser, run
 from music_genre_sorter.destination import destination_status_text, load_destination
 from music_genre_sorter.mapper import DEFAULT_THRESHOLD
+from music_genre_sorter.parallel import DEFAULT_WORKERS, MAX_WORKERS, MIN_WORKERS, validate_workers
 
 WINDOWS_DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-PROGRESS_LINE = re.compile(r"^\[(\d+)/(\d+)\]")
+PROGRESS_LINE = re.compile(r"^\[(\d+)/(\d+)\] Finished analysis:")
 NOISE_PREFIXES = (
     "[   INFO",
     "[ WARNING",
@@ -62,6 +63,25 @@ def parse_threshold(raw: str) -> float:
     return value
 
 
+def parse_workers(raw: str) -> int:
+    text = raw.strip()
+    if not text:
+        raise ValueError("Workers is required")
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"Workers must be a whole number between {MIN_WORKERS} and {MAX_WORKERS}"
+        ) from exc
+    try:
+        return validate_workers(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"Workers must be between {MIN_WORKERS} and {MAX_WORKERS}. "
+            "A higher number can use more memory."
+        ) from exc
+
+
 def default_browse_dir() -> str:
     windows_root = Path("/mnt/c")
     if windows_root.is_dir():
@@ -75,10 +95,11 @@ def run_sorter(
     *,
     dry_run: bool,
     analyzer: object | None = None,
+    workers: int = DEFAULT_WORKERS,
 ) -> int:
     """Run the existing CLI path: dry-run preview or a real sort."""
     parser = build_parser()
-    argv = [str(root), "--threshold", str(threshold)]
+    argv = [str(root), "--threshold", str(threshold), "--workers", str(workers)]
     if dry_run:
         argv.append("--dry-run")
     args = parser.parse_args(argv)
@@ -134,8 +155,8 @@ class SorterWindow:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Music Genre Sorter")
-        self.root.geometry("920x740")
-        self.root.minsize(760, 600)
+        self.root.geometry("920x800")
+        self.root.minsize(760, 640)
         self._busy = False
         self._messages: queue.Queue[tuple[str, str]] = queue.Queue()
         self._log_lines: list[str] = []
@@ -143,6 +164,7 @@ class SorterWindow:
 
         self.folder_var = tk.StringVar()
         self.threshold_var = tk.StringVar(value=str(DEFAULT_THRESHOLD))
+        self.workers_var = tk.StringVar(value=str(DEFAULT_WORKERS))
         self.destination_var = tk.StringVar(value=destination_status_text())
         self.status_var = tk.StringVar(value="Choose a music folder, then preview the planned moves.")
         self.progress_var = tk.DoubleVar(value=0)
@@ -175,32 +197,42 @@ class SorterWindow:
         self.threshold_entry.pack(side=tk.LEFT)
         ttk.Label(threshold_row, text="Default 0.3. Lower scores go to Other/.").pack(side=tk.LEFT, padx=(8, 0))
 
+        ttk.Label(frame, text="Workers").grid(row=6, column=0, sticky="w")
+        workers_row = ttk.Frame(frame)
+        workers_row.grid(row=7, column=0, sticky="w", **pad)
+        self.workers_entry = ttk.Entry(workers_row, textvariable=self.workers_var, width=8)
+        self.workers_entry.pack(side=tk.LEFT)
+        ttk.Label(
+            workers_row,
+            text=f"Default {DEFAULT_WORKERS}. Maximum {MAX_WORKERS}. A higher number can use more memory.",
+        ).pack(side=tk.LEFT, padx=(8, 0))
+
         button_row = ttk.Frame(frame)
-        button_row.grid(row=6, column=0, sticky="w", **pad)
+        button_row.grid(row=8, column=0, sticky="w", **pad)
         self.preview_button = ttk.Button(button_row, text="Preview", command=self.preview)
         self.preview_button.pack(side=tk.LEFT)
         self.sort_button = ttk.Button(button_row, text="Sort", command=self.sort)
         self.sort_button.pack(side=tk.LEFT, padx=(8, 0))
 
         self.progress = ttk.Progressbar(frame, variable=self.progress_var, maximum=100)
-        self.progress.grid(row=7, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 2))
-        ttk.Label(frame, textvariable=self.status_var).grid(row=8, column=0, columnspan=3, sticky="w", padx=10)
+        self.progress.grid(row=9, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 2))
+        ttk.Label(frame, textvariable=self.status_var).grid(row=10, column=0, columnspan=3, sticky="w", padx=10)
 
-        ttk.Label(frame, text="Planned moves and progress").grid(row=9, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(frame, text="Planned moves and progress").grid(row=11, column=0, sticky="w", pady=(10, 0))
         log_frame = ttk.Frame(frame)
-        log_frame.grid(row=10, column=0, columnspan=3, sticky="nsew", padx=10, pady=6)
+        log_frame.grid(row=12, column=0, columnspan=3, sticky="nsew", padx=10, pady=6)
         self.log = tk.Text(log_frame, height=16, wrap=tk.WORD, state=tk.DISABLED)
         scroll = ttk.Scrollbar(log_frame, command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        ttk.Label(frame, text="Summary").grid(row=11, column=0, sticky="w")
+        ttk.Label(frame, text="Summary").grid(row=13, column=0, sticky="w")
         self.summary = tk.Text(frame, height=8, wrap=tk.WORD, state=tk.DISABLED)
-        self.summary.grid(row=12, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 8))
+        self.summary.grid(row=14, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 8))
 
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(10, weight=1)
+        frame.rowconfigure(12, weight=1)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
@@ -222,13 +254,14 @@ class SorterWindow:
         parsed = self._validated_inputs()
         if parsed is None:
             return
-        root, threshold = parsed
+        root, threshold, workers = parsed
         destination = load_destination() or root
         confirmed = messagebox.askyesno(
             "Sort music",
             (
                 f"Move files in {root} into subgenre folders under {destination}?\n\n"
                 f"Threshold: {threshold}\n"
+                f"Workers: {workers}\n"
                 "Preview does not move files. Sort will move them.\n"
                 "Existing files are never overwritten."
             ),
@@ -236,7 +269,7 @@ class SorterWindow:
         if confirmed:
             self._start_run(dry_run=False, parsed=parsed)
 
-    def _validated_inputs(self) -> tuple[Path, float] | None:
+    def _validated_inputs(self) -> tuple[Path, float, int] | None:
         raw_folder = self.folder_var.get()
         if not raw_folder.strip():
             messagebox.showerror("Music folder", "Choose a music folder first.")
@@ -250,22 +283,27 @@ class SorterWindow:
         except ValueError as exc:
             messagebox.showerror("Threshold", str(exc))
             return None
+        try:
+            workers = parse_workers(self.workers_var.get())
+        except ValueError as exc:
+            messagebox.showerror("Workers", str(exc))
+            return None
         self.folder_var.set(str(root))
         self._refresh_destination(root)
-        return root, threshold
+        return root, threshold, workers
 
     def _start_run(
         self,
         *,
         dry_run: bool,
-        parsed: tuple[Path, float] | None = None,
+        parsed: tuple[Path, float, int] | None = None,
     ) -> None:
         if self._busy:
             return
         inputs = parsed if parsed is not None else self._validated_inputs()
         if inputs is None:
             return
-        root, threshold = inputs
+        root, threshold, workers = inputs
         self._busy = True
         self._set_controls_enabled(False)
         self.progress_var.set(0)
@@ -273,22 +311,22 @@ class SorterWindow:
         self._clear_text(self.summary)
         self._log_lines = []
         mode = "Preview" if dry_run else "Sort"
-        self.status_var.set(f"{mode} running on {root}…")
+        self.status_var.set(f"{mode} running on {root} with {workers} workers…")
         self._worker = threading.Thread(
             target=self._run_worker,
-            args=(root, threshold, dry_run),
+            args=(root, threshold, workers, dry_run),
             daemon=True,
         )
         self._worker.start()
 
-    def _run_worker(self, root: Path, threshold: float, dry_run: bool) -> None:
+    def _run_worker(self, root: Path, threshold: float, workers: int, dry_run: bool) -> None:
         stdout = _QueueWriter(self._messages, "out")
         stderr = _QueueWriter(self._messages, "err")
         old_out, old_err = sys.stdout, sys.stderr
         try:
             sys.stdout = stdout
             sys.stderr = stderr
-            code = run_sorter(root, threshold, dry_run=dry_run)
+            code = run_sorter(root, threshold, dry_run=dry_run, workers=workers)
         except Exception as exc:
             stdout.flush()
             stderr.flush()
@@ -371,6 +409,7 @@ class SorterWindow:
         self.sort_button.configure(state=state)
         self.folder_entry.configure(state=state)
         self.threshold_entry.configure(state=state)
+        self.workers_entry.configure(state=state)
 
 
 def main(argv: list[str] | None = None) -> int:

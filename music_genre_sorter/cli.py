@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 from collections import Counter
 from pathlib import Path
 
-from music_genre_sorter.analyzer import AnalysisError, MaestAnalyzer, ModelDownloadError
+from music_genre_sorter.analyzer import AnalysisError, MaestAnalyzer, ModelDownloadError, ensure_models
 from music_genre_sorter.destination import (
     load_destination,
     remember_destination,
@@ -17,6 +18,12 @@ from music_genre_sorter.destination import (
 from music_genre_sorter.cleanup import is_dated_or_numbered_folder, remove_emptied_source_folders
 from music_genre_sorter.mapper import BUCKETS, DEFAULT_THRESHOLD, OTHER_BUCKET, choose_bucket
 from music_genre_sorter.organizer import apply_move, plan_move
+from music_genre_sorter.parallel import (
+    DEFAULT_WORKERS,
+    MAX_WORKERS,
+    analyze_tracks,
+    validate_workers,
+)
 from music_genre_sorter.scanner import scan_library
 
 
@@ -56,6 +63,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Redownload model files even if they are already cached",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=(
+            f"Number of tracks to analyze at a time (default: {DEFAULT_WORKERS}, "
+            f"maximum: {MAX_WORKERS}). Each worker loads the MAEST model."
+        ),
+    )
     return parser
 
 
@@ -63,14 +79,37 @@ def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _load_analyzers(
+    workers: int,
+    cache_dir: Path | None,
+    *,
+    force_download: bool,
+) -> list[MaestAnalyzer]:
+    if force_download:
+        ensure_models(cache_dir, force=True)
+    else:
+        ensure_models(cache_dir)
+    analyzers: list[MaestAnalyzer] = []
+    for index in range(workers):
+        print(f"Loading MAEST model for worker {index + 1}/{workers}")
+        analyzer = MaestAnalyzer(cache=cache_dir, download=False)
+        analyzer.load()
+        analyzers.append(analyzer)
+    return analyzers
+
+
 def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     if args.threshold < 0 or args.threshold > 1:
         print("error: --threshold must be between 0 and 1", file=sys.stderr)
         return 2
 
-    if args.download_only:
-        from music_genre_sorter.analyzer import ensure_models
+    try:
+        workers = validate_workers(getattr(args, "workers", DEFAULT_WORKERS))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
+    if args.download_only:
         try:
             ensure_models(args.cache_dir, force=args.force_download)
         except ModelDownloadError as exc:
@@ -85,17 +124,6 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-
-    if analyzer is None:
-        try:
-            if args.force_download:
-                from music_genre_sorter.analyzer import ensure_models
-
-                ensure_models(args.cache_dir, force=True)
-            analyzer = MaestAnalyzer(cache=args.cache_dir, download=True)
-        except (AnalysisError, ModelDownloadError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
 
     destination, remembered = resolve_sort_destination(root)
     analysis_results: list[dict[str, object]] = []
@@ -114,10 +142,46 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     else:
         print(f"Destination: {destination} (remembered after the first successful sort)")
     print(f"Found {len(tracks)} audio file(s)")
+    print(f"Workers: {workers} (analyzing up to {workers} tracks at a time)")
     if args.dry_run:
         print("Dry run: planned operations only; no files will be moved.")
 
-    for track in tracks:
+    outcomes: list[list[tuple[str, float]] | BaseException] = []
+    peak = 0
+    if tracks:
+        if analyzer is None:
+            try:
+                analyzers = _load_analyzers(workers, args.cache_dir, force_download=args.force_download)
+            except (AnalysisError, ModelDownloadError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+        else:
+            analyzers = [analyzer] * workers
+
+        announced_parallel = False
+        print_lock = threading.Lock()
+
+        def on_start(path: Path, in_flight: int) -> None:
+            nonlocal announced_parallel
+            with print_lock:
+                print(f"Started analysis: {path}")
+                if in_flight >= 2 and not announced_parallel:
+                    print(f"Analyzing {in_flight} tracks at a time")
+                    announced_parallel = True
+
+        def on_finish(path: Path, done: int) -> None:
+            with print_lock:
+                print(f"[{done}/{len(tracks)}] Finished analysis: {path}")
+
+        outcomes, peak = analyze_tracks(
+            [track.path for track in tracks],
+            analyzers,
+            workers=workers,
+            on_start=on_start,
+            on_finish=on_finish,
+        )
+
+    for track, outcome in zip(tracks, outcomes, strict=True):
         processed += 1
         meta = track.metadata
         label_bits = [
@@ -128,7 +192,9 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
         print(f"[{processed}/{len(tracks)}] {track.path} ({', '.join(label_bits)})")
 
         try:
-            ranked = analyzer.analyze(track.path)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            ranked = outcome
             decision = choose_bucket(ranked, threshold=args.threshold)
             plan = plan_move(track.path, destination, decision.bucket)
             apply_move(plan, dry_run=args.dry_run)
@@ -201,6 +267,8 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     print()
     print("Summary")
     print(f"  destination: {destination}")
+    print(f"  workers: {workers}")
+    print(f"  peak concurrent tracks: {peak}")
     print(f"  total files processed: {processed}")
     print(f"  failures: {failures}")
     print("  count per bucket:")
