@@ -14,6 +14,7 @@ from music_genre_sorter.destination import (
     remember_destination,
     resolve_sort_destination,
 )
+from music_genre_sorter.cleanup import is_dated_or_numbered_folder, remove_emptied_source_folders
 from music_genre_sorter.mapper import BUCKETS, DEFAULT_THRESHOLD, OTHER_BUCKET, choose_bucket
 from music_genre_sorter.organizer import apply_move, plan_move
 from music_genre_sorter.scanner import scan_library
@@ -188,8 +189,12 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
             print(f"  MOVE -> {plan.destination}{extra}")
         print(f"  bucket={decision.bucket} top={decision.top_label} score={decision.top_score}")
 
-    results_path = root / "analysis_results.json"
-    low_path = root / "low_confidence.json"
+    report_root = root
+    if is_dated_or_numbered_folder(root) and destination != root:
+        report_root = destination
+        report_root.mkdir(parents=True, exist_ok=True)
+    results_path = report_root / "analysis_results.json"
+    low_path = report_root / "low_confidence.json"
     _write_json(results_path, analysis_results)
     _write_json(low_path, low_confidence)
 
@@ -210,6 +215,10 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     if not args.dry_run and load_destination() is None:
         saved = remember_destination(root)
         print(f"  remembered destination: {saved}")
+        destination = saved
+    removed = remove_emptied_source_folders(root, destination=destination, dry_run=args.dry_run)
+    for folder in removed:
+        print(f"  removed empty source folder: {folder}")
     return 1 if failures else 0
 
 

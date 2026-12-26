@@ -4,11 +4,11 @@ Command-line tool that classifies local electronic music files by subgenre from 
 
 ## What it does
 
-1. Recursively scans a library for `.mp3`, `.flac`, `.wav`, `.aiff`, and `.aif`.
+1. Recursively scans a library for `.mp3`, `.flac`, `.wav`, `.aiff`, and `.aif`. Folders whose names are subgenre buckets (`House`, `Techno`, `Minimal Techno`, `Other`, and the rest of the bucket list) are skipped. Incoming tracks belong in dated or numbered folders such as `202612`.
 2. Loads each file as mono 16 kHz audio with Essentia.
 3. Extracts MAEST embeddings with `discogs-maest-30s-pw-519l` and scores 519 Discogs style labels with `genre_discogs519-discogs-maest-30s-pw-519l-1.pb`.
 4. Maps the highest-scoring label to a subgenre bucket. If that score is below `--threshold` (default `0.3`) or the label cannot be mapped, the file goes to `Other/`.
-5. Moves the file into a subgenre folder. The first successful sort creates those folders in the chosen library folder and remembers that destination. Later sorts of other folders move classified files into the same shared subgenre folders. Preview, the command line, and the desktop window all use this rule. Files already in the correct shared folder are skipped. Existing files are never overwritten or deleted; a numeric suffix is appended on a name clash.
+5. Moves the file into a subgenre folder. The first successful sort creates those folders in the chosen library folder and remembers that destination. Later sorts of other folders move classified files into the same shared subgenre folders. Preview, the command line, and the desktop window all use this rule. Files already in a style folder are not scanned again. Existing files are never overwritten; a numeric suffix is appended on a name clash. After a successful sort, a dated or numbered source folder is deleted when it no longer contains any audio file. Style folders are never deleted. A source folder stays if any audio remains, including a track that failed to move. Preview does not delete folders.
 6. Writes `analysis_results.json` (top 5 Discogs labels and scores per file) and `low_confidence.json` (files whose top score is below the threshold) into the folder being scanned, then prints a summary that includes the destination in use.
 
 Target buckets: House, Deep House, Tech House, Progressive House, Electro House, Acid House, Garage House, Euro House, Tribal House, Minimal House, Techno, Acid Techno, Dub Techno, Minimal Techno, Hard Techno, Deep Techno, Industrial Techno, Electro, Electroclash, Breakbeat, Breaks, Big Beat, Progressive Breaks, Broken Beat, Drum & Bass, Jungle, Dubstep, UK Garage, Speed Garage, Bassline, Trance, Progressive Trance, Tech Trance, Psy-Trance, Goa Trance, Hard Trance, Ambient, Dark Ambient, Drone, Downtempo, Trip-Hop, IDM, Experimental, Glitch, Hardcore, Gabber, Hardstyle, Happy Hardcore, Speedcore, Synthwave, Vaporwave, Chiptune, Disco, Nu-Disco, EBM, Industrial, New Beat, New Wave, Eurodance, Eurobeat, Freestyle, and Other.
@@ -97,9 +97,9 @@ Equivalent module invocation:
 python -m music_genre_sorter /path/to/music --dry-run
 ```
 
-The first successful sort (not a preview) creates subgenre folders such as `/path/to/music/Deep House/` and remembers `/path/to/music` as the destination. The command line prints that destination at the start of every run. A later command such as `music-genre-sorter /path/to/other-folder` scans the new folder and moves files into the remembered destination, for example `/path/to/music/Techno/`. It does not create a second set of style folders inside `/path/to/other-folder`.
+The first successful sort (not a preview) creates subgenre folders such as `/path/to/music/Deep House/` and remembers `/path/to/music` as the destination. The command line prints that destination at the start of every run. Put new downloads in a dated or numbered folder such as `/path/to/music/202612/`. Scanning `/path/to/music` skips the style folders and classifies the tracks in `202612`. After those tracks move into the shared style folders, `202612` is removed if no audio file is left in it. A later command such as `music-genre-sorter /path/to/other-folder` scans the new folder and moves files into the remembered destination. It does not create a second set of style folders inside `/path/to/other-folder`.
 
-`--dry-run` / Preview uses the same destination and prints the planned shared paths, without moving files or remembering a destination. The remembered path is stored in `~/.config/music-genre-sorter/destination.json` (or under `$XDG_CONFIG_HOME` when that variable is set).
+`--dry-run` / Preview uses the same destination and prints the planned shared paths, without moving files, remembering a destination, or deleting source folders. The remembered path is stored in `~/.config/music-genre-sorter/destination.json` (or under `$XDG_CONFIG_HOME` when that variable is set).
 
 ## Desktop window (Ubuntu / WSL)
 
@@ -131,8 +131,8 @@ In the window:
 1. Click **Browse…** and pick the music folder, or type the path. Windows folders are available in WSL as `/mnt/c/...` (for example `/mnt/c/Users/Paulo/Music`). A pasted `C:\Users\...` path is rewritten to that mount.
 2. Check **Destination**. Before the first sort it names the chosen folder and notes that the first successful sort will remember it. After that sort it names the shared library folder that later sorts will use.
 3. Leave **Threshold** at `0.3` unless you want a stricter cutoff.
-4. Click **Preview** to run the existing dry-run path. Planned moves appear in the log and show the shared destination; files stay where they are.
-5. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter, including reuse of the remembered destination.
+4. Click **Preview** to run the existing dry-run path. Planned moves appear in the log and show the shared destination; files stay where they are and no folder is deleted.
+5. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter, including reuse of the remembered destination and removal of emptied dated or numbered source folders.
 
 The window shows progress while each file is classified, then the summary. Classification and thresholds are unchanged.
 
@@ -167,15 +167,15 @@ If the installer cannot create a `.lnk` file, it writes `Music Genre Sorter.bat`
 
 WSLg (Windows 11, or Windows 10 with the WSLg update) is required for the Linux window to appear on the Windows desktop. After a project path change, run the installer again.
 
-After the first successful sort, files live in folders such as `/path/to/music/Deep House/` and `/path/to/music/Other/`. Sorting another music folder afterwards moves its classified files into those same folders. Re-running the tool on the destination library re-analyzes files already inside bucket folders and skips a move when the predicted bucket matches the current shared folder.
+After the first successful sort, files live in folders such as `/path/to/music/Deep House/` and `/path/to/music/Other/`. Sorting another music folder afterwards moves its classified files into those same folders. Re-running the tool on the destination library skips the style folders, so already sorted tracks are not classified again. An emptied dated or numbered source folder such as `202612` is removed after a successful sort.
 
 ## CLI options
 
 | Option | Description |
 | --- | --- |
-| `root` | Folder to scan recursively. After the first successful sort, classified files move into the remembered destination rather than into new subgenre folders under `root`. |
+| `root` | Folder to scan recursively. Style folders are skipped. After the first successful sort, classified files move into the remembered destination rather than into new subgenre folders under `root`. |
 | `--threshold FLOAT` | Minimum top Discogs score required to leave `Other/`. Default: `0.3` |
-| `--dry-run` | Print planned operations, including the shared destination, and write JSON reports; do not move files or remember a destination |
+| `--dry-run` | Print planned operations, including the shared destination, and write JSON reports; do not move files, remember a destination, or delete source folders |
 | `--cache-dir PATH` | Model cache directory. Default: `~/.cache/essentia/` |
 | `--download-only` | Download and cache the model files, then exit |
 | `--force-download` | Redownload model files even if they are already cached |
@@ -183,7 +183,7 @@ After the first successful sort, files live in folders such as `/path/to/music/D
 
 ## Output files
 
-Written into the library root:
+Written into the folder being scanned, or into the shared destination when the scanned folder is a dated or numbered source folder that may be removed:
 
 - `analysis_results.json` — per file: path, mutagen artist/title/genre, top 5 Discogs labels and scores, chosen bucket, destination, and action
 - `low_confidence.json` — files whose highest score is below `--threshold`
