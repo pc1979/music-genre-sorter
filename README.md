@@ -131,6 +131,37 @@ In the window:
 
 The window shows progress while each file is classified, then the summary. Classification, thresholds, and move rules are unchanged.
 
+### Desktop shortcut (Ubuntu)
+
+Install a launcher icon so the window can be opened from the desktop. From the project folder:
+
+```bash
+cd /path/to/music-genre-sorter
+chmod +x scripts/launch-gui.sh scripts/install-desktop-shortcut.sh
+./scripts/install-desktop-shortcut.sh
+```
+
+The installer copies the launcher to `~/.local/share/music-genre-sorter/`, writes `Music Genre Sorter` onto the Ubuntu desktop, and adds the same entry to the applications menu. The launcher starts `music-genre-sorter-gui` from the project's `.venv` when that virtualenv exists.
+
+Double-click **Music Genre Sorter**. On first launch Ubuntu may ask you to allow launching or to trust the shortcut; choose Allow / Trust.
+
+If the window does not appear, read `~/.cache/music-genre-sorter/launcher.log`. Install Tkinter with `sudo apt install python3-tk` when the log says Tkinter is missing.
+
+### Windows desktop shortcut (WSL)
+
+Keep using Ubuntu under WSL. In the Ubuntu terminal, from the project folder:
+
+```bash
+cd /path/to/music-genre-sorter
+./scripts/install-desktop-shortcut.sh
+```
+
+When a Windows desktop folder is reachable, the same installer writes **Music Genre Sorter** on that desktop. The shortcut starts `wsl.exe`, which runs the Ubuntu launcher and opens the Tkinter window through WSLg.
+
+If the installer cannot create a `.lnk` file, it writes `Music Genre Sorter.bat` instead. Double-click that file to start the same WSL window.
+
+WSLg (Windows 11, or Windows 10 with the WSLg update) is required for the Linux window to appear on the Windows desktop. After a project path change, run the installer again.
+
 After a real run, files live in folders such as `/path/to/music/Deep House/` and `/path/to/music/Other/`. Re-running the tool re-analyzes files already inside bucket folders and skips a move when the predicted bucket matches the current folder.
 
 ## CLI options
