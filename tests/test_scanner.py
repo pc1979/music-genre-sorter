@@ -28,10 +28,15 @@ def test_scanner_finds_supported_extensions_and_skips_others(tmp_path: Path) -> 
     assert found == sorted(path.resolve() for path in kept)
 
 
-def test_scanner_includes_files_already_in_bucket_folders(tmp_path: Path) -> None:
-    track = _touch(tmp_path / "Techno" / "already.mp3")
+def test_scanner_skips_style_folders_and_finds_dated_incoming(tmp_path: Path) -> None:
+    already = _touch(tmp_path / "Techno" / "already.mp3")
+    other = _touch(tmp_path / "Other" / "low.wav")
+    incoming = _touch(tmp_path / "202612" / "fresh.mp3")
+    numbered = _touch(tmp_path / "01" / "batch.flac")
     found = scan_audio_files(tmp_path)
-    assert found == [track.resolve()]
+    assert already.resolve() not in found
+    assert other.resolve() not in found
+    assert found == sorted([incoming.resolve(), numbered.resolve()])
 
 
 def test_skip_when_already_in_correct_folder(tmp_path: Path) -> None:

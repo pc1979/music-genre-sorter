@@ -22,6 +22,10 @@ def test_cli_dry_run_prints_plan_and_leaves_files(tmp_path: Path, capsys) -> Non
     already.mkdir()
     stay = already / "stay.wav"
     stay.write_bytes(b"stay")
+    dated = tmp_path / "202612"
+    dated.mkdir()
+    incoming = dated / "gamma.wav"
+    incoming.write_bytes(b"dated")
 
     parser = build_parser()
     args = parser.parse_args([str(tmp_path), "--dry-run", "--threshold", "0.3"])
@@ -30,6 +34,7 @@ def test_cli_dry_run_prints_plan_and_leaves_files(tmp_path: Path, capsys) -> Non
             "alpha.mp3": [("Electronic---Techno", 0.91), ("Electronic---House", 0.22)],
             "beta.flac": [("Electronic---Deep House", 0.77), ("Electronic---House", 0.31)],
             "stay.wav": [("Electronic---Techno", 0.88), ("Electronic---Tech House", 0.20)],
+            "gamma.wav": [("Electronic---House", 0.81)],
         }
     )
 
@@ -40,11 +45,16 @@ def test_cli_dry_run_prints_plan_and_leaves_files(tmp_path: Path, capsys) -> Non
     assert techno.exists()
     assert house.exists()
     assert stay.exists()
+    assert incoming.exists()
+    assert dated.exists()
     assert not (tmp_path / "Deep House" / "beta.flac").exists()
     assert "Dry run: planned operations only" in captured.out
     assert "PLAN alpha.mp3 ->" in captured.out
     assert "PLAN beta.flac ->" in captured.out
-    assert "SKIP already in Techno/" in captured.out
+    assert "PLAN gamma.wav ->" in captured.out
+    assert "removed empty source folder" not in captured.out
+    assert "stay.wav" not in captured.out
+    assert "SKIP already in Techno/" not in captured.out
     assert "total files processed: 3" in captured.out
     assert (tmp_path / "analysis_results.json").exists()
     assert (tmp_path / "low_confidence.json").exists()
@@ -180,7 +190,9 @@ def test_later_sort_skips_files_already_in_shared_folder(tmp_path: Path, capsys)
     assert run(parser.parse_args([str(first)]), analyzer=analyzer) == 0
     captured = capsys.readouterr()
     assert stay.exists()
-    assert "SKIP already in Techno/" in captured.out
+    assert "Found 0 audio file(s)" in captured.out
+    assert "stay.wav" not in captured.out
+    assert "SKIP already in Techno/" not in captured.out
 
 
 def test_later_sort_keeps_conflict_suffix_in_shared_folder(tmp_path: Path) -> None:
@@ -203,3 +215,87 @@ def test_later_sort_keeps_conflict_suffix_in_shared_folder(tmp_path: Path) -> No
     assert suffixed.read_bytes() == b"later"
     assert not incoming.exists()
     assert not (later / "Techno").exists()
+
+
+class FailingAnalyzer(FakeAnalyzer):
+    def analyze(self, path: Path) -> list[tuple[str, float]]:
+        if path.name == "broken.mp3":
+            raise RuntimeError("could not decode")
+        return super().analyze(path)
+
+
+def test_successful_sort_removes_emptied_dated_folder(tmp_path: Path, capsys) -> None:
+    library = tmp_path / "library"
+    dated = library / "202612"
+    dated.mkdir(parents=True)
+    track = dated / "alpha.mp3"
+    track.write_bytes(b"techno")
+    parser = build_parser()
+    analyzer = FakeAnalyzer({"alpha.mp3": [("Electronic---Techno", 0.91)]})
+
+    assert run(parser.parse_args([str(library)]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert (library / "Techno" / "alpha.mp3").exists()
+    assert not dated.exists()
+    assert (library / "Techno").is_dir()
+    assert f"removed empty source folder: {dated.resolve()}" in captured.out
+
+
+def test_preview_does_not_remove_dated_folder(tmp_path: Path) -> None:
+    library = tmp_path / "library"
+    dated = library / "202612"
+    dated.mkdir(parents=True)
+    track = dated / "alpha.mp3"
+    track.write_bytes(b"techno")
+    parser = build_parser()
+    analyzer = FakeAnalyzer({"alpha.mp3": [("Electronic---Techno", 0.91)]})
+
+    assert run(parser.parse_args([str(library), "--dry-run"]), analyzer=analyzer) == 0
+    assert track.exists()
+    assert dated.exists()
+    assert not (library / "Techno").exists()
+
+
+def test_dated_folder_stays_when_a_track_fails_to_move(tmp_path: Path) -> None:
+    library = tmp_path / "library"
+    dated = library / "202612"
+    dated.mkdir(parents=True)
+    moved = dated / "alpha.mp3"
+    failed = dated / "broken.mp3"
+    moved.write_bytes(b"techno")
+    failed.write_bytes(b"broken")
+    parser = build_parser()
+    analyzer = FailingAnalyzer(
+        {
+            "alpha.mp3": [("Electronic---Techno", 0.91)],
+            "broken.mp3": [("Electronic---House", 0.80)],
+        }
+    )
+
+    assert run(parser.parse_args([str(library)]), analyzer=analyzer) == 1
+    assert (library / "Techno" / "alpha.mp3").exists()
+    assert failed.exists()
+    assert dated.exists()
+    assert (library / "Techno").is_dir()
+
+
+def test_next_run_does_not_rescan_style_folders(tmp_path: Path, capsys) -> None:
+    library = tmp_path / "library"
+    dated = library / "202612"
+    dated.mkdir(parents=True)
+    (dated / "alpha.mp3").write_bytes(b"techno")
+    parser = build_parser()
+    analyzer = FakeAnalyzer({"alpha.mp3": [("Electronic---Techno", 0.91)]})
+
+    assert run(parser.parse_args([str(library)]), analyzer=analyzer) == 0
+    capsys.readouterr()
+    stay = library / "Techno" / "alpha.mp3"
+    assert stay.exists()
+    assert not dated.exists()
+
+    assert run(parser.parse_args([str(library)]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+    assert stay.exists()
+    assert "Found 0 audio file(s)" in captured.out
+    assert "alpha.mp3" not in captured.out
