@@ -9,6 +9,11 @@ from collections import Counter
 from pathlib import Path
 
 from music_genre_sorter.analyzer import AnalysisError, MaestAnalyzer, ModelDownloadError
+from music_genre_sorter.destination import (
+    load_destination,
+    remember_destination,
+    resolve_sort_destination,
+)
 from music_genre_sorter.mapper import BUCKETS, DEFAULT_THRESHOLD, OTHER_BUCKET, choose_bucket
 from music_genre_sorter.organizer import apply_move, plan_move
 from music_genre_sorter.scanner import scan_library
@@ -91,6 +96,7 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
 
+    destination, remembered = resolve_sort_destination(root)
     analysis_results: list[dict[str, object]] = []
     low_confidence: list[dict[str, object]] = []
     bucket_counts: Counter[str] = Counter()
@@ -98,6 +104,14 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     processed = 0
 
     print(f"Scanning {root}")
+    if remembered:
+        print(f"Destination: {destination}")
+        if destination != root:
+            print("Using the shared subgenre folders from the first successful sort.")
+        if not destination.is_dir():
+            print(f"warning: destination folder does not exist yet: {destination}", file=sys.stderr)
+    else:
+        print(f"Destination: {destination} (remembered after the first successful sort)")
     print(f"Found {len(tracks)} audio file(s)")
     if args.dry_run:
         print("Dry run: planned operations only; no files will be moved.")
@@ -115,7 +129,7 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
         try:
             ranked = analyzer.analyze(track.path)
             decision = choose_bucket(ranked, threshold=args.threshold)
-            plan = plan_move(track.path, root, decision.bucket)
+            plan = plan_move(track.path, destination, decision.bucket)
             apply_move(plan, dry_run=args.dry_run)
         except Exception as exc:
             failures += 1
@@ -181,6 +195,7 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
 
     print()
     print("Summary")
+    print(f"  destination: {destination}")
     print(f"  total files processed: {processed}")
     print(f"  failures: {failures}")
     print("  count per bucket:")
@@ -192,6 +207,9 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
         print("    (none)")
     print(f"  wrote {results_path}")
     print(f"  wrote {low_path}")
+    if not args.dry_run and load_destination() is None:
+        saved = remember_destination(root)
+        print(f"  remembered destination: {saved}")
     return 1 if failures else 0
 
 
