@@ -304,10 +304,10 @@ def test_next_run_does_not_rescan_style_folders(tmp_path: Path, capsys) -> None:
     assert "alpha.mp3" not in captured.out
 
 
-def test_default_workers_is_two() -> None:
+def test_default_workers_is_one() -> None:
     parser = build_parser()
     args = parser.parse_args(["/music"])
-    assert args.workers == DEFAULT_WORKERS == 2
+    assert args.workers == DEFAULT_WORKERS == 1
     assert MAX_WORKERS == 4
 
 
@@ -338,7 +338,51 @@ class ConcurrentAnalyzer(FakeAnalyzer):
         return super().analyze(path)
 
 
-def test_default_sort_analyzes_two_tracks_at_a_time(tmp_path: Path, capsys) -> None:
+class SequentialAnalyzer(FakeAnalyzer):
+    def __init__(self, scores: dict[str, list[tuple[str, float]]]) -> None:
+        super().__init__(scores)
+        self.active = 0
+        self.max_active = 0
+        self.order: list[str] = []
+        self._lock = threading.Lock()
+
+    def analyze(self, path: Path) -> list[tuple[str, float]]:
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.order.append(path.name)
+        time.sleep(0.02)
+        with self._lock:
+            self.active -= 1
+        return super().analyze(path)
+
+
+def test_default_sort_analyzes_one_track_at_a_time(tmp_path: Path, capsys) -> None:
+    first = tmp_path / "first.wav"
+    second = tmp_path / "second.wav"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    parser = build_parser()
+    analyzer = SequentialAnalyzer(
+        {
+            "first.wav": [("Electronic---Techno", 0.91)],
+            "second.wav": [("Electronic---House", 0.88)],
+        }
+    )
+
+    assert run(parser.parse_args([str(tmp_path)]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.max_active == 1
+    assert analyzer.order == ["first.wav", "second.wav"]
+    assert "Workers: 1 (analyzing up to 1 tracks at a time)" in captured.out
+    assert "Analyzing 2 tracks at a time" not in captured.out
+    assert "peak concurrent tracks: 1" in captured.out
+    assert (tmp_path / "Techno" / "first.wav").exists()
+    assert (tmp_path / "House" / "second.wav").exists()
+
+
+def test_sort_with_two_workers_analyzes_two_tracks_at_a_time(tmp_path: Path, capsys) -> None:
     first = tmp_path / "first.wav"
     second = tmp_path / "second.wav"
     first.write_bytes(b"one")
@@ -351,7 +395,7 @@ def test_default_sort_analyzes_two_tracks_at_a_time(tmp_path: Path, capsys) -> N
         }
     )
 
-    assert run(parser.parse_args([str(tmp_path)]), analyzer=analyzer) == 0
+    assert run(parser.parse_args([str(tmp_path), "--workers", "2"]), analyzer=analyzer) == 0
     captured = capsys.readouterr()
 
     assert analyzer.max_active == 2

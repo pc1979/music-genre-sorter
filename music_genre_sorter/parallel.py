@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Protocol
 
-DEFAULT_WORKERS = 2
+DEFAULT_WORKERS = 1
 MIN_WORKERS = 1
 MAX_WORKERS = 4
 
