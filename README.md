@@ -144,7 +144,7 @@ In the window:
 5. Click **Preview** to run the existing dry-run path. Planned moves appear in the log and show the shared destination; files stay where they are and no folder is deleted.
 6. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter, including reuse of the remembered destination and removal of emptied dated or numbered source folders.
 
-The window shows the current file as each track starts, and the progress bar moves as each file starts or finishes. With Workers at 1, a classified file is moved before the next file starts. Preview and Sort both use the Workers setting. Classification and thresholds are unchanged. Preview still moves nothing.
+The window shows the current file as each track starts, and the progress bar moves as each file starts or finishes. Classification runs in a separate process so the window can keep updating while a track is scored. With Workers at 1, a classified file is moved before the next file starts. Preview and Sort both use the Workers setting. Classification and thresholds are unchanged. Preview still moves nothing.
 
 ### Desktop shortcut (Ubuntu)
 
