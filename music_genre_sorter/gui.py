@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -17,7 +19,7 @@ from music_genre_sorter.mapper import DEFAULT_THRESHOLD
 from music_genre_sorter.parallel import DEFAULT_WORKERS, MAX_WORKERS, MIN_WORKERS, validate_workers
 
 WINDOWS_DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-PROGRESS_LINE = re.compile(r"^\[(\d+)/(\d+)\] Finished analysis:")
+PROGRESS_LINE = re.compile(r"^\[(\d+)/(\d+)\] ")
 NOISE_PREFIXES = (
     "[   INFO",
     "[ WARNING",
@@ -320,23 +322,50 @@ class SorterWindow:
         self._worker.start()
 
     def _run_worker(self, root: Path, threshold: float, workers: int, dry_run: bool) -> None:
-        stdout = _QueueWriter(self._messages, "out")
-        stderr = _QueueWriter(self._messages, "err")
-        old_out, old_err = sys.stdout, sys.stderr
+        argv = [
+            sys.executable,
+            "-u",
+            "-m",
+            "music_genre_sorter",
+            str(root),
+            "--threshold",
+            str(threshold),
+            "--workers",
+            str(workers),
+        ]
+        if dry_run:
+            argv.append("--dry-run")
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
         try:
-            sys.stdout = stdout
-            sys.stderr = stderr
-            code = run_sorter(root, threshold, dry_run=dry_run, workers=workers)
+            process = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
         except Exception as exc:
-            stdout.flush()
-            stderr.flush()
             self._messages.put(("err", f"FAILED: {exc}"))
-            code = 1
-        finally:
-            stdout.flush()
-            stderr.flush()
-            sys.stdout = old_out
-            sys.stderr = old_err
+            self._messages.put(("done", "1"))
+            return
+
+        def pump(stream: object, channel: str) -> None:
+            if stream is None:
+                return
+            for line in stream:
+                self._messages.put((channel, line.rstrip("\n")))
+
+        readers = [
+            threading.Thread(target=pump, args=(process.stdout, "out"), daemon=True),
+            threading.Thread(target=pump, args=(process.stderr, "err"), daemon=True),
+        ]
+        for reader in readers:
+            reader.start()
+        code = process.wait()
+        for reader in readers:
+            reader.join()
         self._messages.put(("done", str(code)))
 
     def _drain_messages(self) -> None:
