@@ -24,7 +24,7 @@ from music_genre_sorter.parallel import (
     analyze_tracks,
     validate_workers,
 )
-from music_genre_sorter.scanner import scan_library
+from music_genre_sorter.scanner import ScannedTrack, scan_library
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -77,6 +77,96 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _print_track_line(index: int, total: int, track: ScannedTrack) -> None:
+    meta = track.metadata
+    label_bits = [
+        f"artist={meta.artist or '-'}",
+        f"title={meta.title or '-'}",
+        f"genre={meta.genre or '-'}",
+    ]
+    print(f"[{index}/{total}] {track.path} ({', '.join(label_bits)})")
+    sys.stdout.flush()
+
+
+def _classify_and_place(
+    track: ScannedTrack,
+    outcome: list[tuple[str, float]] | BaseException,
+    *,
+    destination: Path,
+    threshold: float,
+    dry_run: bool,
+    analysis_results: list[dict[str, object]],
+    low_confidence: list[dict[str, object]],
+    bucket_counts: Counter[str],
+) -> bool:
+    """Map one classified track and move or plan it. Return True on failure."""
+    meta = track.metadata
+    try:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        ranked = outcome
+        decision = choose_bucket(ranked, threshold=threshold)
+        plan = plan_move(track.path, destination, decision.bucket)
+        apply_move(plan, dry_run=dry_run)
+    except Exception as exc:
+        print(f"  FAILED: {exc}", file=sys.stderr)
+        analysis_results.append(
+            {
+                "path": str(track.path),
+                "artist": meta.artist,
+                "title": meta.title,
+                "metadata_genre": meta.genre,
+                "error": str(exc),
+                "top_labels": [],
+                "bucket": None,
+                "action": "failed",
+            }
+        )
+        return True
+
+    top5 = [{"label": label, "score": round(score, 6)} for label, score in ranked[:5]]
+    record = {
+        "path": str(track.path),
+        "artist": meta.artist,
+        "title": meta.title,
+        "metadata_genre": meta.genre,
+        "top_labels": top5,
+        "top_label": decision.top_label,
+        "top_score": None if decision.top_score is None else round(decision.top_score, 6),
+        "bucket": decision.bucket,
+        "mapping_reason": decision.reason,
+        "destination": str(plan.destination),
+        "action": "dry-run" if dry_run and plan.action == "move" else plan.action,
+        "move_reason": plan.reason,
+    }
+    analysis_results.append(record)
+    bucket_counts[decision.bucket] += 1
+
+    if decision.low_confidence:
+        low_confidence.append(
+            {
+                "path": str(track.path),
+                "top_label": decision.top_label,
+                "top_score": record["top_score"],
+                "threshold": threshold,
+                "bucket": OTHER_BUCKET,
+                "top_labels": top5,
+            }
+        )
+
+    if plan.action == "skip":
+        print(f"  SKIP already in {decision.bucket}/")
+    elif dry_run:
+        extra = " (conflict suffix)" if plan.reason == "filename_conflict" else ""
+        print(f"  PLAN {plan.source.name} -> {plan.destination}{extra}")
+    else:
+        extra = " (conflict suffix)" if plan.reason == "filename_conflict" else ""
+        print(f"  MOVE -> {plan.destination}{extra}")
+    print(f"  bucket={decision.bucket} top={decision.top_label} score={decision.top_score}")
+    sys.stdout.flush()
+    return False
 
 
 def _load_analyzers(
@@ -146,8 +236,8 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     if args.dry_run:
         print("Dry run: planned operations only; no files will be moved.")
 
-    outcomes: list[list[tuple[str, float]] | BaseException] = []
     peak = 0
+    analyzers: list[object] = []
     if tracks:
         if analyzer is None:
             try:
@@ -158,6 +248,29 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
         else:
             analyzers = [analyzer] * workers
 
+    if tracks and workers == 1:
+        # Show the current file, classify it, and move or plan it before the next file.
+        sequential = analyzers[0]
+        peak = 1
+        for track in tracks:
+            processed += 1
+            _print_track_line(processed, len(tracks), track)
+            try:
+                outcome: list[tuple[str, float]] | BaseException = sequential.analyze(track.path)
+            except Exception as exc:
+                outcome = exc
+            if _classify_and_place(
+                track,
+                outcome,
+                destination=destination,
+                threshold=args.threshold,
+                dry_run=args.dry_run,
+                analysis_results=analysis_results,
+                low_confidence=low_confidence,
+                bucket_counts=bucket_counts,
+            ):
+                failures += 1
+    elif tracks:
         announced_parallel = False
         print_lock = threading.Lock()
 
@@ -180,80 +293,20 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
             on_start=on_start,
             on_finish=on_finish,
         )
-
-    for track, outcome in zip(tracks, outcomes, strict=True):
-        processed += 1
-        meta = track.metadata
-        label_bits = [
-            f"artist={meta.artist or '-'}",
-            f"title={meta.title or '-'}",
-            f"genre={meta.genre or '-'}",
-        ]
-        print(f"[{processed}/{len(tracks)}] {track.path} ({', '.join(label_bits)})")
-
-        try:
-            if isinstance(outcome, BaseException):
-                raise outcome
-            ranked = outcome
-            decision = choose_bucket(ranked, threshold=args.threshold)
-            plan = plan_move(track.path, destination, decision.bucket)
-            apply_move(plan, dry_run=args.dry_run)
-        except Exception as exc:
-            failures += 1
-            print(f"  FAILED: {exc}", file=sys.stderr)
-            analysis_results.append(
-                {
-                    "path": str(track.path),
-                    "artist": meta.artist,
-                    "title": meta.title,
-                    "metadata_genre": meta.genre,
-                    "error": str(exc),
-                    "top_labels": [],
-                    "bucket": None,
-                    "action": "failed",
-                }
-            )
-            continue
-
-        top5 = [{"label": label, "score": round(score, 6)} for label, score in ranked[:5]]
-        record = {
-            "path": str(track.path),
-            "artist": meta.artist,
-            "title": meta.title,
-            "metadata_genre": meta.genre,
-            "top_labels": top5,
-            "top_label": decision.top_label,
-            "top_score": None if decision.top_score is None else round(decision.top_score, 6),
-            "bucket": decision.bucket,
-            "mapping_reason": decision.reason,
-            "destination": str(plan.destination),
-            "action": "dry-run" if args.dry_run and plan.action == "move" else plan.action,
-            "move_reason": plan.reason,
-        }
-        analysis_results.append(record)
-        bucket_counts[decision.bucket] += 1
-
-        if decision.low_confidence:
-            low_confidence.append(
-                {
-                    "path": str(track.path),
-                    "top_label": decision.top_label,
-                    "top_score": record["top_score"],
-                    "threshold": args.threshold,
-                    "bucket": OTHER_BUCKET,
-                    "top_labels": top5,
-                }
-            )
-
-        if plan.action == "skip":
-            print(f"  SKIP already in {decision.bucket}/")
-        elif args.dry_run:
-            extra = " (conflict suffix)" if plan.reason == "filename_conflict" else ""
-            print(f"  PLAN {plan.source.name} -> {plan.destination}{extra}")
-        else:
-            extra = " (conflict suffix)" if plan.reason == "filename_conflict" else ""
-            print(f"  MOVE -> {plan.destination}{extra}")
-        print(f"  bucket={decision.bucket} top={decision.top_label} score={decision.top_score}")
+        for track, outcome in zip(tracks, outcomes, strict=True):
+            processed += 1
+            _print_track_line(processed, len(tracks), track)
+            if _classify_and_place(
+                track,
+                outcome,
+                destination=destination,
+                threshold=args.threshold,
+                dry_run=args.dry_run,
+                analysis_results=analysis_results,
+                low_confidence=low_confidence,
+                bucket_counts=bucket_counts,
+            ):
+                failures += 1
 
     report_root = root
     if is_dated_or_numbered_folder(root) and destination != root:

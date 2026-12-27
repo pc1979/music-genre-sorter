@@ -5,10 +5,10 @@ Command-line tool that classifies local electronic music files by subgenre from 
 ## What it does
 
 1. Recursively scans a library for `.mp3`, `.flac`, `.wav`, `.aiff`, and `.aif`. Folders whose names are subgenre buckets (`House`, `Techno`, `Minimal Techno`, `Other`, and the rest of the bucket list) are skipped. Incoming tracks belong in dated or numbered folders such as `202612`.
-2. Loads each file as mono 16 kHz audio with Essentia. By default, tracks are analyzed one at a time. `--workers` and the window **Workers** field can raise that, up to 4.
+2. Loads each file as mono 16 kHz audio with Essentia. By default, tracks are analyzed one at a time: the current file is shown, classified, and moved or planned before the next file starts. `--workers` and the window **Workers** field can raise that, up to 4. Workers above 1 still analyze several tracks at a time and place files after that batch.
 3. Extracts MAEST embeddings with `discogs-maest-30s-pw-519l` and scores 519 Discogs style labels with `genre_discogs519-discogs-maest-30s-pw-519l-1.pb`. The default uses one MAEST model. A higher worker count loads one MAEST model per worker.
 4. Maps the highest-scoring label to a subgenre bucket. If that score is below `--threshold` (default `0.3`) or the label cannot be mapped, the file goes to `Other/`.
-5. Moves the file into a subgenre folder. The first successful sort creates those folders in the chosen library folder and remembers that destination. Later sorts of other folders move classified files into the same shared subgenre folders. Preview, the command line, and the desktop window all use this rule. Files already in a style folder are not scanned again. Existing files are never overwritten; a numeric suffix is appended on a name clash. After a successful sort, a dated or numbered source folder is deleted when it no longer contains any audio file. Style folders are never deleted. A source folder stays if any audio remains, including a track that failed to move. Preview does not delete folders.
+5. Moves the file into a subgenre folder. With Workers at 1, that move happens as soon as the file is classified. The first successful sort creates those folders in the chosen library folder and remembers that destination. Later sorts of other folders move classified files into the same shared subgenre folders. Preview, the command line, and the desktop window all use this rule. Files already in a style folder are not scanned again. Existing files are never overwritten; a numeric suffix is appended on a name clash. After a successful sort, a dated or numbered source folder is deleted when it no longer contains any audio file. Style folders are never deleted. A source folder stays if any audio remains, including a track that failed to move. Preview does not delete folders.
 6. Writes `analysis_results.json` (top 5 Discogs labels and scores per file) and `low_confidence.json` (files whose top score is below the threshold) into the folder being scanned, then prints a summary that includes the destination in use.
 
 Target buckets: House, Deep House, Tech House, Progressive House, Electro House, Acid House, Garage House, Euro House, Tribal House, Minimal House, Techno, Acid Techno, Dub Techno, Minimal Techno, Hard Techno, Deep Techno, Industrial Techno, Electro, Electroclash, Breakbeat, Breaks, Big Beat, Progressive Breaks, Broken Beat, Drum & Bass, Jungle, Dubstep, UK Garage, Speed Garage, Bassline, Trance, Progressive Trance, Tech Trance, Psy-Trance, Goa Trance, Hard Trance, Ambient, Dark Ambient, Drone, Downtempo, Trip-Hop, IDM, Experimental, Glitch, Hardcore, Gabber, Hardstyle, Happy Hardcore, Speedcore, Synthwave, Vaporwave, Chiptune, Disco, Nu-Disco, EBM, Industrial, New Beat, New Wave, Eurodance, Eurobeat, Freestyle, and Other.
@@ -91,14 +91,14 @@ Raise the confidence cutoff:
 music-genre-sorter /path/to/music --threshold 0.45
 ```
 
-The default analyzes one track at a time. Raise the worker count only when the machine has enough memory:
+The default analyzes, then moves, one track at a time. Raise the worker count only when the machine has enough memory:
 
 ```bash
 music-genre-sorter /path/to/music
 music-genre-sorter /path/to/music --workers 2
 ```
 
-The worker count is capped at 4. `1` is the default. A higher number can use more memory, because each worker loads the MAEST model. Preview (`--dry-run`) and Sort both use this setting. If one track fails, the other tracks still finish.
+The worker count is capped at 4. `1` is the default. With Workers at 1, each file is shown, classified, and moved before the next file starts. A higher number can use more memory, because each worker loads the MAEST model, and files are placed after that analysis batch. Preview (`--dry-run`) and Sort both use this setting. Preview never moves files. If one track fails, the other tracks still finish.
 
 Equivalent module invocation:
 
@@ -144,7 +144,7 @@ In the window:
 5. Click **Preview** to run the existing dry-run path. Planned moves appear in the log and show the shared destination; files stay where they are and no folder is deleted.
 6. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter, including reuse of the remembered destination and removal of emptied dated or numbered source folders.
 
-The window shows progress while files are classified, then the summary. Preview and Sort both use the Workers setting. Classification and thresholds are unchanged.
+The window shows the current file as each track starts, and the progress bar moves as each file starts or finishes. With Workers at 1, a classified file is moved before the next file starts. Preview and Sort both use the Workers setting. Classification and thresholds are unchanged. Preview still moves nothing.
 
 ### Desktop shortcut (Ubuntu)
 
@@ -185,7 +185,7 @@ After the first successful sort, files live in folders such as `/path/to/music/D
 | --- | --- |
 | `root` | Folder to scan recursively. Style folders are skipped. After the first successful sort, classified files move into the remembered destination rather than into new subgenre folders under `root`. |
 | `--threshold FLOAT` | Minimum top Discogs score required to leave `Other/`. Default: `0.3` |
-| `--workers INT` | Number of tracks to analyze at a time. Default: `1`. Maximum: `4`. A higher number can use more memory, because each worker loads the MAEST model. |
+| `--workers INT` | Number of tracks to analyze at a time. Default: `1`. Maximum: `4`. With `1`, each file is shown, classified, and moved before the next file starts. A higher number can use more memory, because each worker loads the MAEST model. |
 | `--dry-run` | Print planned operations, including the shared destination, and write JSON reports; do not move files, remember a destination, or delete source folders |
 | `--cache-dir PATH` | Model cache directory. Default: `~/.cache/essentia/` |
 | `--download-only` | Download and cache the model files, then exit |

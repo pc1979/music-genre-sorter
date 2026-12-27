@@ -4,6 +4,7 @@ import pytest
 
 from music_genre_sorter.destination import destination_status_text
 from music_genre_sorter.gui import (
+    PROGRESS_LINE,
     default_browse_dir,
     is_runtime_noise,
     normalize_library_path,
@@ -59,6 +60,17 @@ def test_default_browse_dir_is_an_existing_folder() -> None:
     assert browse.is_dir()
     if Path("/mnt/c").is_dir():
         assert browse == Path("/mnt/c")
+
+
+def test_progress_bar_moves_when_a_file_starts_or_finishes() -> None:
+    start = PROGRESS_LINE.match("[1/2] /music/202612/first.wav (artist=-, title=-, genre=-)")
+    finished = PROGRESS_LINE.match("[1/2] Finished analysis: /music/202612/first.wav")
+    assert start is not None
+    assert start.group(1) == "1"
+    assert start.group(2) == "2"
+    assert finished is not None
+    assert finished.group(1) == "1"
+    assert PROGRESS_LINE.match("Started analysis: /music/202612/first.wav") is None
 
 
 def test_runtime_noise_hides_tensorflow_messages() -> None:

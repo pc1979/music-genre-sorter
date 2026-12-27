@@ -17,7 +17,7 @@ from music_genre_sorter.mapper import DEFAULT_THRESHOLD
 from music_genre_sorter.parallel import DEFAULT_WORKERS, MAX_WORKERS, MIN_WORKERS, validate_workers
 
 WINDOWS_DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-PROGRESS_LINE = re.compile(r"^\[(\d+)/(\d+)\] Finished analysis:")
+PROGRESS_LINE = re.compile(r"^\[(\d+)/(\d+)\] ")
 NOISE_PREFIXES = (
     "[   INFO",
     "[ WARNING",

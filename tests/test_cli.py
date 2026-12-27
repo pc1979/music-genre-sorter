@@ -380,6 +380,86 @@ def test_default_sort_analyzes_one_track_at_a_time(tmp_path: Path, capsys) -> No
     assert "peak concurrent tracks: 1" in captured.out
     assert (tmp_path / "Techno" / "first.wav").exists()
     assert (tmp_path / "House" / "second.wav").exists()
+    first_line = captured.out.index("[1/2] ")
+    first_move = captured.out.index("MOVE ->")
+    second_line = captured.out.index("[2/2] ")
+    assert first_line < first_move < second_line
+    assert "Started analysis:" not in captured.out
+    assert "Finished analysis:" not in captured.out
+
+
+class MoveOrderAnalyzer(FakeAnalyzer):
+    def __init__(self, scores: dict[str, list[tuple[str, float]]], library: Path) -> None:
+        super().__init__(scores)
+        self.library = library
+        self.first_moved_before_second = False
+        self.second_still_in_source = False
+        self.order: list[str] = []
+
+    def analyze(self, path: Path) -> list[tuple[str, float]]:
+        self.order.append(path.name)
+        if path.name == "second.wav":
+            self.first_moved_before_second = (self.library / "Techno" / "first.wav").exists()
+            self.second_still_in_source = path.exists()
+        return super().analyze(path)
+
+
+def test_workers_one_moves_first_file_before_second_is_classified(tmp_path: Path, capsys) -> None:
+    dated = tmp_path / "202612"
+    dated.mkdir()
+    first = dated / "first.wav"
+    second = dated / "second.wav"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    parser = build_parser()
+    analyzer = MoveOrderAnalyzer(
+        {
+            "first.wav": [("Electronic---Techno", 0.91)],
+            "second.wav": [("Electronic---House", 0.88)],
+        },
+        tmp_path,
+    )
+
+    assert run(parser.parse_args([str(tmp_path)]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.order == ["first.wav", "second.wav"]
+    assert analyzer.first_moved_before_second is True
+    assert analyzer.second_still_in_source is True
+    assert not dated.exists()
+    assert (tmp_path / "Techno" / "first.wav").exists()
+    assert (tmp_path / "House" / "second.wav").exists()
+    assert f"removed empty source folder: {dated.resolve()}" in captured.out
+
+
+def test_preview_with_workers_one_does_not_move_between_files(tmp_path: Path, capsys) -> None:
+    dated = tmp_path / "202612"
+    dated.mkdir()
+    first = dated / "first.wav"
+    second = dated / "second.wav"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    parser = build_parser()
+    analyzer = MoveOrderAnalyzer(
+        {
+            "first.wav": [("Electronic---Techno", 0.91)],
+            "second.wav": [("Electronic---House", 0.88)],
+        },
+        tmp_path,
+    )
+
+    assert run(parser.parse_args([str(tmp_path), "--dry-run"]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.first_moved_before_second is False
+    assert first.exists()
+    assert second.exists()
+    assert dated.exists()
+    assert not (tmp_path / "Techno").exists()
+    assert "PLAN first.wav ->" in captured.out
+    assert "PLAN second.wav ->" in captured.out
+    assert "MOVE ->" not in captured.out
+    assert "removed empty source folder" not in captured.out
 
 
 def test_sort_with_two_workers_analyzes_two_tracks_at_a_time(tmp_path: Path, capsys) -> None:
