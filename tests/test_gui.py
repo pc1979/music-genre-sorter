@@ -77,6 +77,7 @@ def test_runtime_noise_hides_tensorflow_messages() -> None:
     assert is_runtime_noise("[   INFO   ] TensorflowPredict: Successfully loaded graph file")
     assert is_runtime_noise("2026-12-25 09:36:17.752932: W tensorflow/stream_executor/platform")
     assert not is_runtime_noise("  PLAN alpha.wav -> /music/Techno/alpha.wav")
+    assert not is_runtime_noise("  SKIP too large to analyze safely: 130.0 MB exceeds the 50.0 MB limit")
     assert not is_runtime_noise("Summary")
 
 
