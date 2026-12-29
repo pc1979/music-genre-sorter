@@ -2,7 +2,7 @@ import threading
 import time
 from pathlib import Path
 
-from music_genre_sorter.cli import build_parser, run
+from music_genre_sorter.cli import MAX_ANALYZE_BYTES, build_parser, run
 from music_genre_sorter.parallel import DEFAULT_WORKERS, MAX_WORKERS
 
 
@@ -533,3 +533,104 @@ def test_one_track_failure_does_not_stop_other_workers(tmp_path: Path, capsys) -
     assert "FAILED: could not decode" in captured.err
     assert "failures: 1" in captured.out
     assert "total files processed: 3" in captured.out
+
+
+def _write_sized_file(path: Path, size: int) -> None:
+    with path.open("wb") as handle:
+        handle.truncate(size)
+
+
+class RecordingAnalyzer(FakeAnalyzer):
+    def __init__(self, scores: dict[str, list[tuple[str, float]]]) -> None:
+        super().__init__(scores)
+        self.seen: list[str] = []
+
+    def analyze(self, path: Path) -> list[tuple[str, float]]:
+        self.seen.append(path.name)
+        return super().analyze(path)
+
+
+def test_oversized_file_is_skipped_and_next_song_is_sorted(tmp_path: Path, capsys) -> None:
+    dated = tmp_path / "202612"
+    dated.mkdir()
+    oversized = dated / "Linda Lewis - On the Stage.mp3"
+    song = dated / "ordinary-song.mp3"
+    _write_sized_file(oversized, 130 * 1024 * 1024)
+    song.write_bytes(b"x" * (3 * 1024 * 1024))
+    parser = build_parser()
+    analyzer = RecordingAnalyzer({"ordinary-song.mp3": [("Electronic---Techno", 0.91)]})
+
+    assert run(parser.parse_args([str(tmp_path)]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.seen == ["ordinary-song.mp3"]
+    assert oversized.exists()
+    assert oversized.stat().st_size == 130 * 1024 * 1024
+    assert not (tmp_path / "Other" / oversized.name).exists()
+    assert (tmp_path / "Techno" / "ordinary-song.mp3").exists()
+    assert dated.exists()
+    assert "SKIP too large to analyze safely:" in captured.out
+    assert "130.0 MB exceeds the 50.0 MB limit" in captured.out
+    assert "skipped for size: 1" in captured.out
+    assert "MOVE ->" in captured.out
+    assert "failures: 0" in captured.out
+    assert "removed empty source folder" not in captured.out
+    results = (tmp_path / "analysis_results.json").read_text(encoding="utf-8")
+    assert "skipped_too_large" in results
+    assert '"bucket": null' in results
+
+
+def test_file_at_the_size_limit_is_still_analyzed(tmp_path: Path) -> None:
+    track = tmp_path / "limit.wav"
+    _write_sized_file(track, MAX_ANALYZE_BYTES)
+    parser = build_parser()
+    analyzer = RecordingAnalyzer({"limit.wav": [("Electronic---House", 0.88)]})
+
+    assert run(parser.parse_args([str(tmp_path)]), analyzer=analyzer) == 0
+    assert analyzer.seen == ["limit.wav"]
+    assert (tmp_path / "House" / "limit.wav").exists()
+
+
+def test_preview_skips_oversized_file_and_keeps_dated_folder(tmp_path: Path, capsys) -> None:
+    dated = tmp_path / "202612"
+    dated.mkdir()
+    oversized = dated / "Linda Lewis - On the Stage.mp3"
+    song = dated / "ordinary-song.mp3"
+    _write_sized_file(oversized, 130 * 1024 * 1024)
+    song.write_bytes(b"song")
+    parser = build_parser()
+    analyzer = RecordingAnalyzer({"ordinary-song.mp3": [("Electronic---Techno", 0.91)]})
+
+    assert run(parser.parse_args([str(tmp_path), "--dry-run"]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.seen == ["ordinary-song.mp3"]
+    assert oversized.exists()
+    assert song.exists()
+    assert dated.exists()
+    assert not (tmp_path / "Techno").exists()
+    assert not (tmp_path / "Other").exists()
+    assert "SKIP too large to analyze safely:" in captured.out
+    assert "PLAN ordinary-song.mp3 ->" in captured.out
+    assert "PLAN Linda Lewis - On the Stage.mp3" not in captured.out
+    assert "skipped for size: 1" in captured.out
+    assert "removed empty source folder" not in captured.out
+
+
+def test_two_workers_skip_oversized_file_before_analysis(tmp_path: Path, capsys) -> None:
+    oversized = tmp_path / "album.mp3"
+    song = tmp_path / "ordinary-song.mp3"
+    _write_sized_file(oversized, MAX_ANALYZE_BYTES + 1)
+    song.write_bytes(b"song")
+    parser = build_parser()
+    analyzer = RecordingAnalyzer({"ordinary-song.mp3": [("Electronic---House", 0.84)]})
+
+    assert run(parser.parse_args([str(tmp_path), "--workers", "2"]), analyzer=analyzer) == 0
+    captured = capsys.readouterr()
+
+    assert analyzer.seen == ["ordinary-song.mp3"]
+    assert oversized.exists()
+    assert (tmp_path / "House" / "ordinary-song.mp3").exists()
+    assert "SKIP too large to analyze safely:" in captured.out
+    assert "skipped for size: 1" in captured.out
+    assert "peak concurrent tracks: 1" in captured.out

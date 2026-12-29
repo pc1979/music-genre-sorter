@@ -26,6 +26,10 @@ from music_genre_sorter.parallel import (
 )
 from music_genre_sorter.scanner import ScannedTrack, scan_library
 
+# One loaded MAEST model used about 2.8 GB on the 3.7 GB WSL machine that stalled.
+# 50 MiB is above ordinary songs of a few MB and below the 130 MB file that did not fit.
+MAX_ANALYZE_BYTES = 50 * 1024 * 1024
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -77,6 +81,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _format_mb(num_bytes: int) -> str:
+    return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+
+def file_size_bytes(path: Path) -> int | None:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+def is_too_large_to_analyze(path: Path) -> bool:
+    size = file_size_bytes(path)
+    return size is not None and size > MAX_ANALYZE_BYTES
 
 
 def _print_track_line(index: int, total: int, track: ScannedTrack) -> None:
@@ -169,6 +189,34 @@ def _classify_and_place(
     return False
 
 
+def _skip_too_large(
+    track: ScannedTrack,
+    analysis_results: list[dict[str, object]],
+) -> None:
+    """Leave an oversized file where it is and record the skip."""
+    meta = track.metadata
+    size = file_size_bytes(track.path)
+    size_text = "unknown size" if size is None else _format_mb(size)
+    print(
+        f"  SKIP too large to analyze safely: {size_text} exceeds the "
+        f"{_format_mb(MAX_ANALYZE_BYTES)} limit"
+    )
+    sys.stdout.flush()
+    analysis_results.append(
+        {
+            "path": str(track.path),
+            "artist": meta.artist,
+            "title": meta.title,
+            "metadata_genre": meta.genre,
+            "size_bytes": size,
+            "size_limit_bytes": MAX_ANALYZE_BYTES,
+            "top_labels": [],
+            "bucket": None,
+            "action": "skipped_too_large",
+        }
+    )
+
+
 def _load_analyzers(
     workers: int,
     cache_dir: Path | None,
@@ -220,6 +268,7 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     low_confidence: list[dict[str, object]] = []
     bucket_counts: Counter[str] = Counter()
     failures = 0
+    skipped = 0
     processed = 0
 
     print(f"Scanning {root}")
@@ -238,7 +287,8 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
 
     peak = 0
     analyzers: list[object] = []
-    if tracks:
+    analyzable = [track for track in tracks if not is_too_large_to_analyze(track.path)]
+    if analyzable:
         if analyzer is None:
             try:
                 analyzers = _load_analyzers(workers, args.cache_dir, force_download=args.force_download)
@@ -250,11 +300,17 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
 
     if tracks and workers == 1:
         # Show the current file, classify it, and move or plan it before the next file.
-        sequential = analyzers[0]
-        peak = 1
+        sequential = analyzers[0] if analyzers else None
+        peak = 1 if analyzable else 0
         for track in tracks:
             processed += 1
             _print_track_line(processed, len(tracks), track)
+            if is_too_large_to_analyze(track.path):
+                _skip_too_large(track, analysis_results)
+                skipped += 1
+                continue
+            if sequential is None:
+                raise RuntimeError("MAEST analyzer was not loaded")
             try:
                 outcome: list[tuple[str, float]] | BaseException = sequential.analyze(track.path)
             except Exception as exc:
@@ -286,19 +342,28 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
             with print_lock:
                 print(f"[{done}/{len(tracks)}] Finished analysis: {path}")
 
-        outcomes, peak = analyze_tracks(
-            [track.path for track in tracks],
-            analyzers,
-            workers=workers,
-            on_start=on_start,
-            on_finish=on_finish,
-        )
-        for track, outcome in zip(tracks, outcomes, strict=True):
+        outcomes_by_path: dict[Path, list[tuple[str, float]] | BaseException] = {}
+        if analyzable:
+            outcomes, peak = analyze_tracks(
+                [track.path for track in analyzable],
+                analyzers,
+                workers=workers,
+                on_start=on_start,
+                on_finish=on_finish,
+            )
+            outcomes_by_path = {
+                track.path: outcome for track, outcome in zip(analyzable, outcomes, strict=True)
+            }
+        for track in tracks:
             processed += 1
             _print_track_line(processed, len(tracks), track)
+            if is_too_large_to_analyze(track.path):
+                _skip_too_large(track, analysis_results)
+                skipped += 1
+                continue
             if _classify_and_place(
                 track,
-                outcome,
+                outcomes_by_path[track.path],
                 destination=destination,
                 threshold=args.threshold,
                 dry_run=args.dry_run,
@@ -324,6 +389,7 @@ def run(args: argparse.Namespace, analyzer: MaestAnalyzer | None = None) -> int:
     print(f"  peak concurrent tracks: {peak}")
     print(f"  total files processed: {processed}")
     print(f"  failures: {failures}")
+    print(f"  skipped for size: {skipped}")
     print("  count per bucket:")
     for bucket in BUCKETS:
         count = bucket_counts.get(bucket, 0)

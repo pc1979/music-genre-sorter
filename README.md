@@ -5,10 +5,10 @@ Command-line tool that classifies local electronic music files by subgenre from 
 ## What it does
 
 1. Recursively scans a library for `.mp3`, `.flac`, `.wav`, `.aiff`, and `.aif`. Folders whose names are subgenre buckets (`House`, `Techno`, `Minimal Techno`, `Other`, and the rest of the bucket list) are skipped. Incoming tracks belong in dated or numbered folders such as `202612`.
-2. Loads each file as mono 16 kHz audio with Essentia. By default, tracks are analyzed one at a time: the current file is shown, classified, and moved or planned before the next file starts. `--workers` and the window **Workers** field can raise that, up to 4. Workers above 1 still analyze several tracks at a time and place files after that batch.
+2. Before analysis, skips any file larger than 50 MB. The file stays where it is, the log prints `SKIP too large to analyze safely`, and the next file continues. Skipped files are not moved into `Other/`. The summary counts those skips. Preview prints the same skip and does not delete a folder just because a file was skipped. Files of 50 MB or smaller, including ordinary songs of a few MB, are loaded as mono 16 kHz audio with Essentia. By default, tracks are analyzed one at a time: the current file is shown, classified, and moved or planned before the next file starts. `--workers` and the window **Workers** field can raise that, up to 4. Workers above 1 still analyze several tracks at a time and place files after that batch.
 3. Extracts MAEST embeddings with `discogs-maest-30s-pw-519l` and scores 519 Discogs style labels with `genre_discogs519-discogs-maest-30s-pw-519l-1.pb`. The default uses one MAEST model. A higher worker count loads one MAEST model per worker.
 4. Maps the highest-scoring label to a subgenre bucket. If that score is below `--threshold` (default `0.3`) or the label cannot be mapped, the file goes to `Other/`.
-5. Moves the file into a subgenre folder. With Workers at 1, that move happens as soon as the file is classified. The first successful sort creates those folders in the chosen library folder and remembers that destination. Later sorts of other folders move classified files into the same shared subgenre folders. Preview, the command line, and the desktop window all use this rule. Files already in a style folder are not scanned again. Existing files are never overwritten; a numeric suffix is appended on a name clash. After a successful sort, a dated or numbered source folder is deleted when it no longer contains any audio file. Style folders are never deleted. A source folder stays if any audio remains, including a track that failed to move. Preview does not delete folders.
+5. Moves the file into a subgenre folder. With Workers at 1, that move happens as soon as the file is classified. The first successful sort creates those folders in the chosen library folder and remembers that destination. Later sorts of other folders move classified files into the same shared subgenre folders. Preview, the command line, and the desktop window all use this rule. Files already in a style folder are not scanned again. Existing files are never overwritten; a numeric suffix is appended on a name clash. After a successful sort, a dated or numbered source folder is deleted when it no longer contains any audio file. Style folders are never deleted. A source folder stays if any audio remains, including a track that failed to move or that was skipped for size. Preview does not delete folders.
 6. Writes `analysis_results.json` (top 5 Discogs labels and scores per file) and `low_confidence.json` (files whose top score is below the threshold) into the folder being scanned, then prints a summary that includes the destination in use.
 
 Target buckets: House, Deep House, Tech House, Progressive House, Electro House, Acid House, Garage House, Euro House, Tribal House, Minimal House, Techno, Acid Techno, Dub Techno, Minimal Techno, Hard Techno, Deep Techno, Industrial Techno, Electro, Electroclash, Breakbeat, Breaks, Big Beat, Progressive Breaks, Broken Beat, Drum & Bass, Jungle, Dubstep, UK Garage, Speed Garage, Bassline, Trance, Progressive Trance, Tech Trance, Psy-Trance, Goa Trance, Hard Trance, Ambient, Dark Ambient, Drone, Downtempo, Trip-Hop, IDM, Experimental, Glitch, Hardcore, Gabber, Hardstyle, Happy Hardcore, Speedcore, Synthwave, Vaporwave, Chiptune, Disco, Nu-Disco, EBM, Industrial, New Beat, New Wave, Eurodance, Eurobeat, Freestyle, and Other.
@@ -98,7 +98,7 @@ music-genre-sorter /path/to/music
 music-genre-sorter /path/to/music --workers 2
 ```
 
-The worker count is capped at 4. `1` is the default. With Workers at 1, each file is shown, classified, and moved before the next file starts. A higher number can use more memory, because each worker loads the MAEST model, and files are placed after that analysis batch. Preview (`--dry-run`) and Sort both use this setting. Preview never moves files. If one track fails, the other tracks still finish.
+The worker count is capped at 4. `1` is the default. With Workers at 1, each file is shown, classified, and moved before the next file starts. A higher number can use more memory, because each worker loads the MAEST model, and files are placed after that analysis batch. Preview (`--dry-run`) and Sort both use this setting. Preview never moves files. If one track fails, the other tracks still finish. A file larger than 50 MB is skipped for size, left in place, and not moved into `Other/`.
 
 Equivalent module invocation:
 
@@ -141,10 +141,10 @@ In the window:
 2. Check **Destination**. Before the first sort it names the chosen folder and notes that the first successful sort will remember it. After that sort it names the shared library folder that later sorts will use.
 3. Leave **Threshold** at `0.3` unless you want a stricter cutoff.
 4. Leave **Workers** at `1` unless you want more than one track analyzed at a time. The maximum is `4`. A higher number can use more memory.
-5. Click **Preview** to run the existing dry-run path. Planned moves appear in the log and show the shared destination; files stay where they are and no folder is deleted.
-6. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter, including reuse of the remembered destination and removal of emptied dated or numbered source folders.
+5. Click **Preview** to run the existing dry-run path. Planned moves appear in the log and show the shared destination; files stay where they are and no folder is deleted. A file larger than 50 MB is shown as skipped for size and is not planned into `Other/`.
+6. Click **Sort**, confirm, and the tool moves files with the same rules as the command-line sorter, including reuse of the remembered destination and removal of emptied dated or numbered source folders. A skipped oversized file stays in its source folder, so that folder is not deleted only because of the skip.
 
-The window shows the current file as each track starts, and the progress bar moves as each file starts or finishes. Classification runs in a separate process so the window can keep updating while a track is scored. With Workers at 1, a classified file is moved before the next file starts. Preview and Sort both use the Workers setting. Classification and thresholds are unchanged. Preview still moves nothing.
+The window shows the current file as each track starts, and the progress bar moves as each file starts or finishes. Classification runs in a separate process so the window can keep updating while a track is scored. With Workers at 1, a classified file is moved before the next file starts. The window log shows the size-skip line when a file is too large to analyze. Preview and Sort both use the Workers setting. Classification and thresholds are unchanged. Preview still moves nothing.
 
 ### Desktop shortcut (Ubuntu)
 
@@ -199,7 +199,7 @@ Written into the folder being scanned, or into the shared destination when the s
 - `analysis_results.json` — per file: path, mutagen artist/title/genre, top 5 Discogs labels and scores, chosen bucket, destination, and action
 - `low_confidence.json` — files whose highest score is below `--threshold`
 
-Stdout ends with total files processed, count per bucket, and failure count.
+Stdout ends with total files processed, failure count, skip count, and count per bucket.
 
 ## Mapping
 
